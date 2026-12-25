@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::tail::{Fold, Follower, read_range};
 use crate::tree::Tree;
-use crate::{AgentKind, Session, Stamp, Status, set};
+use crate::{Account, AgentKind, Session, Stamp, Status, limits, set};
 
 /// How far into a rollout the first line and the first user message are looked for. Session
 /// metadata and injected instructions come first and take around 100 KB.
@@ -92,6 +92,12 @@ impl Codex {
         }
         self.rollouts = rollouts;
         self.sessions_from_rollouts(now)
+    }
+
+    pub fn limits(&self) -> Option<Account> {
+        let rollouts = self.rollouts.values();
+        let logged = rollouts.filter_map(|rollout| rollout.turns.state.limits.clone());
+        logged.max_by(|a, b| a.read_at.total_cmp(&b.read_at))
     }
 
     fn sessions_from_rollouts(&self, now: SystemTime) -> Vec<Session> {
@@ -264,6 +270,8 @@ struct Turns {
     question: bool,
     model: Option<String>,
     cwd: Option<String>,
+    /// The last plan limits that were logged.
+    limits: Option<Account>,
 }
 
 impl Turns {
@@ -311,7 +319,12 @@ impl Fold for Turns {
                 "item_completed" if payload["item"]["type"] == "UserMessage" => {
                     self.question = false
                 }
-                "token_count" => self.assume_open(),
+                "token_count" => {
+                    self.assume_open();
+                    if let Some(limits) = limits::from_rollout(&record) {
+                        self.limits = Some(limits);
+                    }
+                }
                 _ => {}
             },
             "response_item" => {

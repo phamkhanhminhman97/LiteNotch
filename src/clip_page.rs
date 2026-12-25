@@ -4,9 +4,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSBorderType, NSEvent, NSScrollElasticity, NSScrollView, NSWorkspace};
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSURL};
+use objc2_app_kit::{
+    NSBorderType, NSEvent, NSPasteboardWriting, NSScrollElasticity, NSScrollView, NSWorkspace,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSURL};
 
 use crate::app::{app, now};
 use crate::classify::{
@@ -19,8 +22,9 @@ use crate::draw::{
 };
 use crate::menu::Menu;
 use crate::notch::{BODY_H, Notch, OPEN_W};
-use crate::objc::{Canvas, Handler, ns};
+use crate::objc::{Canvas, DragObject, Handler, ns};
 use crate::settings::{self, Flag};
+use crate::shelf::DRAG_SLOP;
 use crate::store::{Counts, Item};
 
 const CARD_W: f64 = 156.0;
@@ -67,7 +71,8 @@ pub struct ClipPage {
     filter: Cell<Filter>,
     hover: Cell<Option<usize>>,
     selected: Cell<Option<usize>>,
-    pressed: Cell<Option<usize>>,
+    /// Card and place of the last mouse press, until it turns into a click or a drag.
+    pressed: Cell<Option<(usize, NSPoint)>>,
     /// Item that was just copied without pasting, to confirm it on its card.
     copied: Cell<Option<i64>>,
     menu: RefCell<Option<Menu>>,
@@ -105,7 +110,17 @@ impl Handler for CardsHandler {
 
     fn mouse_down(&self, _view: &Canvas, p: NSPoint, _ev: &NSEvent) {
         if let Some(page) = self.0.upgrade() {
-            page.pressed.set(page.card_at(p));
+            page.pressed.set(page.card_at(p).map(|index| (index, p)));
+        }
+    }
+
+    fn mouse_dragged(&self, view: &Canvas, p: NSPoint, ev: &NSEvent) {
+        if let Some(page) = self.0.upgrade()
+            && let Some((index, start)) = page.pressed.get()
+            && (p.x - start.x).hypot(p.y - start.y) > DRAG_SLOP
+        {
+            page.pressed.set(None);
+            page.drag_out(index, view, ev);
         }
     }
 
@@ -121,7 +136,7 @@ impl Handler for CardsHandler {
             }
             let pressed = page.pressed.take();
             if let Some(index) = page.card_at(p)
-                && pressed == Some(index)
+                && pressed.is_some_and(|(pressed, _)| pressed == index)
             {
                 page.activate(index);
             }
@@ -148,22 +163,42 @@ impl Handler for CardsHandler {
         }
     }
 
-    // A mouse wheel only scrolls vertically, so its movement is applied to the horizontal strip.
     fn scroll(&self, _view: &Canvas, ev: &NSEvent) -> bool {
-        let Some(page) = self.0.upgrade() else {
-            return false;
-        };
-        if ev.hasPreciseScrollingDeltas() || ev.scrollingDeltaY() == 0.0 {
-            return false;
-        }
-        let clip = page.scroll.contentView();
-        let visible = clip.documentVisibleRect();
-        let max_x = (page.cards.frame().size.width - visible.size.width).max(0.0);
-        let x = (visible.origin.x - ev.scrollingDeltaY() * 24.0).clamp(0.0, max_x);
-        clip.scrollToPoint(NSPoint::new(x, 0.0));
-        page.scroll.reflectScrolledClipView(&clip);
-        true
+        self.0
+            .upgrade()
+            .is_some_and(|page| scroll_sideways(&page.scroll, ev))
     }
+
+    // The panel gets out of the way once a card is dragged out of it.
+    fn drag_moved(&self, _view: &Canvas) {
+        if let Some(notch) = self.0.upgrade().and_then(|page| page.notch.upgrade()) {
+            notch.close_if_pointer_left();
+        }
+    }
+
+    fn drag_ended(&self, _view: &Canvas, _accepted: bool) {
+        if let Some(notch) = self.0.upgrade().and_then(|page| page.notch.upgrade()) {
+            notch.recheck_hover();
+        }
+    }
+}
+
+/// A mouse wheel only scrolls vertically, so its movement is applied to the horizontal strip.
+/// Returns false for a trackpad, which scrolls sideways by itself.
+pub fn scroll_sideways(scroll: &NSScrollView, ev: &NSEvent) -> bool {
+    if ev.hasPreciseScrollingDeltas() || ev.scrollingDeltaY() == 0.0 {
+        return false;
+    }
+    let clip = scroll.contentView();
+    let visible = clip.documentVisibleRect();
+    let width = scroll
+        .documentView()
+        .map_or(0.0, |view| view.frame().size.width);
+    let max_x = (width - visible.size.width).max(0.0);
+    let x = (visible.origin.x - ev.scrollingDeltaY() * 24.0).clamp(0.0, max_x);
+    clip.scrollToPoint(NSPoint::new(x, 0.0));
+    scroll.reflectScrolledClipView(&clip);
+    true
 }
 
 impl ClipPage {
@@ -353,13 +388,41 @@ impl ClipPage {
     }
 
     fn reveal(&self, item: &Item) {
-        let urls: Vec<Retained<NSURL>> = item
-            .text
-            .lines()
-            .map(|p| NSURL::fileURLWithPath(&ns(p)))
+        let paths: Vec<String> = item.text.lines().map(str::to_string).collect();
+        clipboard::reveal(&paths);
+    }
+
+    /// Drags a card into another app, as the text, link, picture or files it holds.
+    fn drag_out(&self, index: usize, view: &Canvas, ev: &NSEvent) {
+        let Some(item) = self.items.borrow().get(index).cloned() else {
+            return;
+        };
+        let frame = Self::card_rect(index);
+        let Some(picture) = view.picture(frame) else {
+            return;
+        };
+        let store = &app().store;
+        type Writer = Retained<ProtocolObject<dyn NSPasteboardWriting>>;
+        let file = |path: &str| -> Writer {
+            ProtocolObject::from_retained(NSURL::fileURLWithPath(&ns(path)))
+        };
+        let text = store.full_text(item.id).unwrap_or_default();
+        let writers: Vec<Writer> = match item.kind {
+            Kind::Image => vec![file(&store.image_path(item.id).to_string_lossy())],
+            Kind::Files => text.lines().map(file).collect(),
+            Kind::Text | Kind::Link | Kind::Color => {
+                vec![ProtocolObject::from_retained(ns(&text))]
+            }
+        };
+        let objects = writers
+            .into_iter()
+            .map(|writer| DragObject {
+                writer,
+                picture: picture.clone(),
+                frame,
+            })
             .collect();
-        NSWorkspace::sharedWorkspace()
-            .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
+        view.drag_out(ev, objects);
     }
 
     fn delete(&self, item: &Item) {

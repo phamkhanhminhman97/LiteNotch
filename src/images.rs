@@ -121,6 +121,7 @@ pub struct Cache {
     app_icons: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
     file_icons: RefCell<HashMap<String, Retained<NSImage>>>,
     thumbs: RefCell<HashMap<i64, Option<Retained<NSImage>>>>,
+    previews: RefCell<HashMap<String, Option<Retained<NSImage>>>>,
 }
 
 impl Cache {
@@ -188,8 +189,19 @@ impl Cache {
             .clone()
     }
 
-    /// Frees the decoded thumbnails. They load again when a card needs them.
+    /// Quick Look's picture of a file on the shelf. The outer None means it was not asked for yet,
+    /// the inner one that there is none, or none so far.
+    pub fn preview(&self, path: &str) -> Option<Option<Retained<NSImage>>> {
+        self.previews.borrow().get(path).cloned()
+    }
+
+    pub fn set_preview(&self, path: &str, image: Option<Retained<NSImage>>) {
+        self.previews.borrow_mut().insert(path.to_string(), image);
+    }
+
+    /// Frees the decoded pictures. They load again when a card needs them.
     pub fn drop_thumbs(&self) {
         self.thumbs.borrow_mut().clear();
+        self.previews.borrow_mut().clear();
     }
 }

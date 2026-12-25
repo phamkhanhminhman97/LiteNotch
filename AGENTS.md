@@ -13,7 +13,7 @@
 App phải nhẹ. Mỗi thay đổi giữ các điều sau.
 
 - Không có hoạt ảnh chạy liên tục lúc notch đóng. Chỉ báo vẽ tĩnh, hoạt ảnh chỉ chạy khi hình dạng notch đổi.
-- Không thêm bộ hẹn giờ chạy mãi. Bộ hẹn giờ mới phải dừng được khi thứ nó phục vụ không hiện trên màn hình.
+- Không thêm bộ hẹn giờ chạy mãi. Bộ hẹn giờ mới phải dừng được khi thứ nó phục vụ không hiện trên màn hình, và khi `app().is_away()` đúng.
 - Không có tiến trình phụ chạy thường trực.
 - Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, đo lại bằng `cargo run --release --example usage -- 60 <pid>` và sửa bảng số đo trong README và `docs/ky-thuat.md` nếu con số đổi.
 
@@ -31,13 +31,17 @@ sh scripts/bundle.sh
 - Chạy bản thử với `LITENOTCH_DIR=/tmp/<thư mục>` để không đụng lịch sử thật, và `lite-notch ctl pause` khi không cần ghi. Bản thử vẫn ghi mọi thứ người dùng chép trong lúc nó chạy, nên xoá thư mục thử khi xong.
 - Xem giao diện bằng `ctl snapshot <file.png> [trang]`. Lệnh này không hiện gì lên màn hình. `ctl open` lấy bàn phím của người dùng, chỉ dùng khi cần.
 - Bản debug chạy từ shell của agent thừa hưởng quyền Accessibility của app agent. Khi đó `ctl activate` gửi ⌘V thật vào app người dùng đang dùng. Tắt `pasteOnClick` hoặc chặn phím trước khi thử.
-- Không gửi phím Return hay ⌘V giả lập ở mức hệ thống. Phím đó rơi vào app đang ở trước nếu panel không giữ bàn phím.
+- Không gửi phím giả lập ở mức hệ thống. Phím đó rơi vào app đang ở trước nếu panel không giữ bàn phím. Dùng `CGEvent.postToPid` để phím chỉ tới tiến trình LiteNotch.
+- Trước khi bấm hay kéo bằng con trỏ thật, kiểm rằng cửa sổ dưới con trỏ thuộc LiteNotch, như `scripts/dev/dragtest.swift` đang làm. Ngày 25/12/2026 bản thử đã tắt mà script vẫn kéo, và con trỏ kéo trúng một dấu trang trên Chrome của người dùng.
+- Không dùng `pbcopy` để thử, vì nó ghi đè clipboard của người dùng. Thêm mục thử thẳng vào `history.sqlite` của thư mục thử.
 - `scripts/dev/tapguard.swift` chặn và ghi lại phím ⌘V do một tiến trình gửi, để thử đường dán mà không có gì rơi vào app của người dùng. `scripts/dev/npfixture.swift` đăng ký làm trình phát nhạc mà không phát tiếng, để thử trang nhạc.
-- Tiến trình chạy nền do `exec` của Codex sinh ra bị dừng khi lệnh kết thúc. Mở bundle bằng `open` để app sống qua các lệnh.
+- Tiến trình chạy nền do `exec` của Codex sinh ra bị dừng khi lệnh kết thúc. Mở bundle bằng `open --env LITENOTCH_DIR=<thư mục>` để app sống qua các lệnh. Bản debug chạy từ shell chiếm vị trí app phía trước lúc khởi động, bản mở bằng `open` thì không.
+- Thử nhiều màn hình bằng một màn hình ảo qua lớp `CGVirtualDisplay` của CoreGraphics, lớp này không có trong tài liệu của Apple. Màn hình ảo biến mất khi tiến trình tạo ra nó thoát.
 
 ## Ghi chú kỹ thuật
 
-- Mã gọi AppKit qua `objc2` 0.6. Ba lớp Objective-C của app nằm ở `src/objc.rs`. Mọi thứ chạy trên luồng chính, trừ lần hỏi bài hát (một luồng ngắn) và lần đọc pasteboard để xin quyền.
+- Mã gọi AppKit qua `objc2` 0.6. Ba lớp Objective-C của app nằm ở `src/objc.rs`. Mọi thứ chạy trên luồng chính, trừ lần hỏi bài hát, lần đọc pasteboard để xin quyền, lần tìm file của khay và hai callback của AppKit (Quick Look, nhận file lời hứa). `app()` chỉ dùng được trên luồng chính, nên callback phải quay về bằng `DispatchQueue::main()` trước.
+- Hàm do `objc2` sinh ra panic khi AppKit trả nil ở chỗ tiêu đề ghi là không nil, và bản phát hành sập luôn vì `panic = "abort"`. Lý do nằm ở `~/Library/Logs/LiteNotch.log`.
 - Trạng thái dùng `Cell` và `RefCell`. Menu và hộp thoại chạy vòng lặp sự kiện lồng nhau, nên không giữ một `borrow` qua lời gọi mở menu.
 - `cargo build --examples` không build lại `now-playing-helper`. Dùng `cargo build --workspace` sau khi sửa crate đó.
 - Ký ad-hoc đổi theo từng bản build. Quyền Accessibility đã cấp cho bản cũ có thể mất sau khi build lại.

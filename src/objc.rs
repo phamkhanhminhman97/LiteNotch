@@ -6,13 +6,25 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
-use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{
-    NSBackingStoreType, NSEvent, NSPanel, NSResponder, NSTextView, NSTrackingArea,
-    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
-use objc2_foundation::{NSNotification, NSObject, NSPoint, NSRect, NSString, NSTimer};
+use objc2_app_kit::{
+    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingContext, NSDraggingInfo,
+    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
+    NSFocusRingType, NSFont, NSImage, NSPanel, NSPasteboardWriting, NSResponder, NSScreen,
+    NSTextField, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{
+    NSArray, NSDate, NSDateFormatter, NSDistributedNotificationCenter, NSNotification,
+    NSNotificationSuspensionBehavior, NSObject, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes,
+    NSString, NSTimer,
+};
+
+/// What another app, or this one, is dragging over a view.
+pub type DragInfo = ProtocolObject<dyn NSDraggingInfo>;
 
 /// Behaviour of a Canvas view. All methods run on the main thread.
 #[allow(unused_variables)]
@@ -20,6 +32,7 @@ pub trait Handler {
     fn draw(&self, view: &Canvas, dirty: NSRect) {}
     fn mouse_down(&self, view: &Canvas, p: NSPoint, ev: &NSEvent) {}
     fn mouse_up(&self, view: &Canvas, p: NSPoint, ev: &NSEvent) {}
+    fn mouse_dragged(&self, view: &Canvas, p: NSPoint, ev: &NSEvent) {}
     fn right_down(&self, view: &Canvas, p: NSPoint, ev: &NSEvent) {}
     fn mouse_moved(&self, view: &Canvas, p: NSPoint) {}
     fn mouse_entered(&self, view: &Canvas) {}
@@ -36,6 +49,19 @@ pub trait Handler {
     fn key_down(&self, view: &Canvas, ev: &NSEvent) -> bool {
         false
     }
+    /// Something is held over the view. Returns whether the view would take it.
+    fn drag_over(&self, view: &Canvas, info: &DragInfo) -> bool {
+        false
+    }
+    fn drag_left(&self, view: &Canvas) {}
+    /// Something was let go over the view. Returns whether the view took it.
+    fn dropped(&self, view: &Canvas, info: &DragInfo) -> bool {
+        false
+    }
+    /// A drag that began in this view is over. Accepted tells whether some app took it.
+    fn drag_ended(&self, view: &Canvas, accepted: bool) {}
+    /// The pointer moved during a drag that began in this view.
+    fn drag_moved(&self, view: &Canvas) {}
 }
 
 pub struct CanvasIvars {
@@ -90,6 +116,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, ev: &NSEvent) {
+            if let Some(h) = self.handler() {
+                h.mouse_dragged(self, self.point(ev), ev);
+            }
+        }
+
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, ev: &NSEvent) {
             if let Some(h) = self.handler() {
@@ -129,6 +162,75 @@ define_class!(
             let handled = self.handler().is_some_and(|h| h.key_down(self, ev));
             if !handled {
                 let _: () = unsafe { msg_send![super(self), keyDown: ev] };
+            }
+        }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, info: &DragInfo) -> NSDragOperation {
+            self.drag_operation(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, info: &DragInfo) -> NSDragOperation {
+            self.drag_operation(info)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&DragInfo>) {
+            if let Some(h) = self.handler() {
+                h.drag_left(self);
+            }
+        }
+
+        // Not every drag that enters also exits, for example when it is cancelled over the view.
+        #[unsafe(method(draggingEnded:))]
+        fn dragging_ended_here(&self, _info: &DragInfo) {
+            if let Some(h) = self.handler() {
+                h.drag_left(self);
+            }
+        }
+
+        // Without this, AppKit repeats draggingUpdated while the pointer stands still.
+        #[unsafe(method(wantsPeriodicDraggingUpdates))]
+        fn wants_periodic_dragging_updates(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, info: &DragInfo) -> bool {
+            self.handler().is_some_and(|h| h.dropped(self, info))
+        }
+    }
+
+    unsafe impl NSObjectProtocol for Canvas {}
+
+    unsafe impl NSDraggingSource for Canvas {
+        // Copy only, so dropping a file in Finder never moves the original away.
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn source_operation_mask(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(draggingSession:movedToPoint:))]
+        fn dragging_moved(&self, _session: &NSDraggingSession, _point: NSPoint) {
+            if let Some(h) = self.handler() {
+                h.drag_moved(self);
+            }
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn dragging_ended(
+            &self,
+            _session: &NSDraggingSession,
+            _point: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            if let Some(h) = self.handler() {
+                h.drag_ended(self, operation != NSDragOperation::None);
             }
         }
     }
@@ -172,6 +274,53 @@ impl Canvas {
     fn point(&self, ev: &NSEvent) -> NSPoint {
         self.convertPoint_fromView(ev.locationInWindow(), None)
     }
+
+    fn drag_operation(&self, info: &DragInfo) -> NSDragOperation {
+        if self.handler().is_some_and(|h| h.drag_over(self, info)) {
+            NSDragOperation::Copy
+        } else {
+            NSDragOperation::None
+        }
+    }
+
+    /// Starts dragging objects out of this view. The event is the mouse drag that began it, and
+    /// each object comes with the picture and the frame it has in the view.
+    pub fn drag_out(&self, ev: &NSEvent, objects: Vec<DragObject>) {
+        let items: Vec<Retained<NSDraggingItem>> = objects
+            .into_iter()
+            .map(|object| {
+                let item = NSDraggingItem::initWithPasteboardWriter(
+                    NSDraggingItem::alloc(),
+                    &object.writer,
+                );
+                let picture: &AnyObject = &object.picture;
+                unsafe { item.setDraggingFrame_contents(object.frame, Some(picture)) };
+                item
+            })
+            .collect();
+        if !items.is_empty() {
+            self.beginDraggingSessionWithItems_event_source(
+                &NSArray::from_retained_slice(&items),
+                ev,
+                ProtocolObject::from_ref(self),
+            );
+        }
+    }
+
+    /// What the view shows inside r, as an image.
+    pub fn picture(&self, r: NSRect) -> Option<Retained<NSImage>> {
+        let rep = self.bitmapImageRepForCachingDisplayInRect(r)?;
+        self.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+        let image = NSImage::initWithSize(NSImage::alloc(), r.size);
+        image.addRepresentation(&rep);
+        Some(image)
+    }
+}
+
+pub struct DragObject {
+    pub writer: Retained<ProtocolObject<dyn NSPasteboardWriting>>,
+    pub picture: Retained<NSImage>,
+    pub frame: NSRect,
 }
 
 define_class!(
@@ -182,15 +331,50 @@ define_class!(
     pub struct Panel;
 
     impl Panel {
-        // Borderless windows refuse key status by default, which would block typing in the search field.
+        // Borderless windows refuse key status by default, which would block typing in the search
+        // field. A drag that lingers over a window makes it key, and that would take the keyboard
+        // away from the app in front.
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            !crate::app::app().is_drag_held()
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
             false
+        }
+
+        // AppKit would push a window that reaches over the top edge back onto the screen.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
+
+        // Command-C, Command-V and the like come from the main menu, which works only for the app in
+        // front. This panel takes keys while another app is, so it passes them to its text field.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, ev: &NSEvent) -> bool {
+            let key = ev
+                .charactersIgnoringModifiers()
+                .map(|s| s.to_string().to_lowercase());
+            let flags = ev.modifierFlags();
+            let action = match key.as_deref() {
+                _ if !flags.contains(NSEventModifierFlags::Command) => None,
+                Some("a") => Some(sel!(selectAll:)),
+                Some("c") => Some(sel!(copy:)),
+                Some("v") => Some(sel!(paste:)),
+                Some("x") => Some(sel!(cut:)),
+                Some("z") if flags.contains(NSEventModifierFlags::Shift) => Some(sel!(redo:)),
+                Some("z") => Some(sel!(undo:)),
+                _ => None,
+            };
+            if let (Some(action), Some(responder)) = (action, self.firstResponder())
+                && unsafe { responder.tryToPerform_with(action, None) }
+            {
+                true
+            } else {
+                unsafe { msg_send![super(self), performKeyEquivalent: ev] }
+            }
         }
     }
 );
@@ -210,7 +394,7 @@ impl Panel {
     }
 }
 
-type Action = Box<dyn Fn()>;
+type Action = Box<dyn Fn(Option<&AnyObject>)>;
 type TextChanged = Box<dyn Fn()>;
 type TextCommand = Box<dyn Fn(Sel) -> bool>;
 
@@ -230,8 +414,8 @@ define_class!(
 
     impl Target {
         #[unsafe(method(fire:))]
-        fn fire(&self, _sender: Option<&AnyObject>) {
-            (self.ivars().action)();
+        fn fire(&self, sender: Option<&AnyObject>) {
+            (self.ivars().action)(sender);
         }
 
         #[unsafe(method(controlTextDidChange:))]
@@ -248,13 +432,24 @@ define_class!(
                 None => false,
             }
         }
+
+        // As the delegate of a sharing service, the action runs once its window is gone.
+        #[unsafe(method(sharingService:didShareItems:))]
+        fn did_share(&self, _service: &AnyObject, _items: &NSArray) {
+            (self.ivars().action)(None);
+        }
+
+        #[unsafe(method(sharingService:didFailToShareItems:error:))]
+        fn did_not_share(&self, _service: &AnyObject, _items: &NSArray, _error: &AnyObject) {
+            (self.ivars().action)(None);
+        }
     }
 );
 
 impl Target {
     /// Target for the selector fire: on menu items and controls.
     pub fn new(mtm: MainThreadMarker, action: impl Fn() + 'static) -> Retained<Self> {
-        Self::build(mtm, Box::new(action), None, None)
+        Self::build(mtm, Box::new(move |_| action()), None, None)
     }
 
     /// Text field delegate. The command closure returns true when it handled the key.
@@ -265,7 +460,7 @@ impl Target {
     ) -> Retained<Self> {
         Self::build(
             mtm,
-            Box::new(|| {}),
+            Box::new(|_| {}),
             Some(Box::new(changed)),
             Some(Box::new(command)),
         )
@@ -290,13 +485,59 @@ pub fn ns(s: &str) -> Retained<NSString> {
     NSString::from_str(s)
 }
 
+/// A Unix time in the local time zone, in the format of NSDateFormatter, for example "HH:mm".
+pub fn local_time(unix: f64, format: &str) -> String {
+    let formatter = NSDateFormatter::new();
+    formatter.setDateFormat(Some(&ns(format)));
+    let date = NSDate::dateWithTimeIntervalSince1970(unix);
+    formatter.stringFromDate(&date).to_string()
+}
+
+/// A one-line text field without a frame, drawn over whatever background the page paints.
+pub fn text_field(mtm: MainThreadMarker, placeholder: &str) -> Retained<NSTextField> {
+    let field = NSTextField::new(mtm);
+    field.setBezeled(false);
+    field.setBordered(false);
+    field.setDrawsBackground(false);
+    field.setFocusRingType(NSFocusRingType::None);
+    field.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    field.setTextColor(Some(&NSColor::whiteColor()));
+    field.setPlaceholderString(Some(&ns(placeholder)));
+    field.setUsesSingleLineMode(true);
+    field
+}
+
+/// Runs f for every post of a distributed notification, for the life of the process. macOS holds
+/// such posts back from an app that is not active, which this one never is, unless the observer
+/// asks for them at once.
+pub fn on_distributed(mtm: MainThreadMarker, name: &str, f: impl Fn(&NSNotification) + 'static) {
+    let action = move |sender: Option<&AnyObject>| {
+        if let Some(note) = sender.and_then(|s| s.downcast_ref::<NSNotification>()) {
+            f(note);
+        }
+    };
+    let target = Target::build(mtm, Box::new(action), None, None);
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter()
+            .addObserver_selector_name_object_suspensionBehavior(
+                &target,
+                sel!(fire:),
+                Some(&ns(name)),
+                None,
+                NSNotificationSuspensionBehavior::DeliverImmediately,
+            );
+    }
+    std::mem::forget(target);
+}
+
 /// One-shot or repeating timer on the main run loop. Invalidate it to cancel.
 pub fn timer(seconds: f64, repeats: bool, f: impl Fn() + 'static) -> Retained<NSTimer> {
     let block = RcBlock::new(move |_: NonNull<NSTimer>| f());
-    let t =
-        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, repeats, &block) };
-    // Lets the system batch this wakeup with others.
-    t.setTolerance(seconds * 0.2);
+    let t = unsafe { NSTimer::timerWithTimeInterval_repeats_block(seconds, repeats, &block) };
+    // Lets the system batch this wakeup with others, by an amount nobody notices.
+    t.setTolerance((seconds * 0.2).min(1.0));
+    // In the default mode alone, timers would stand still while a menu is open.
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes) };
     t
 }
 

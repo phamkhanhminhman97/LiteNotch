@@ -142,7 +142,7 @@ impl Power {
         if settings::get(Flag::Battery)
             && let Some(activity) = announce(before, now)
         {
-            app().activities.flash(activity, 3.0);
+            app().activities.alert(activity, 3.0);
         }
     }
 

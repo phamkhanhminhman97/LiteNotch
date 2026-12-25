@@ -14,7 +14,10 @@ pub enum Flag {
     Battery,
     CopyFeedback,
     AgentActivity,
+    LimitActivity,
     MusicActivity,
+    FocusSound,
+    HideInFullScreen,
 }
 
 impl Flag {
@@ -28,7 +31,10 @@ impl Flag {
             Flag::Battery => "activity.battery",
             Flag::CopyFeedback => "activity.copy",
             Flag::AgentActivity => "activity.agents",
+            Flag::LimitActivity => "activity.limits",
             Flag::MusicActivity => "activity.music",
+            Flag::FocusSound => "focus.sound",
+            Flag::HideInFullScreen => "hideInFullScreen",
         }
     }
 
@@ -36,7 +42,7 @@ impl Flag {
         self != Flag::Paused
     }
 
-    const ALL: [Flag; 9] = [
+    const ALL: [Flag; 12] = [
         Flag::Paused,
         Flag::PasteOnClick,
         Flag::HoverOpen,
@@ -45,7 +51,10 @@ impl Flag {
         Flag::Battery,
         Flag::CopyFeedback,
         Flag::AgentActivity,
+        Flag::LimitActivity,
         Flag::MusicActivity,
+        Flag::FocusSound,
+        Flag::HideInFullScreen,
     ];
 }
 
@@ -53,6 +62,8 @@ const MAX_ITEMS: &str = "history.maxItems";
 const RETENTION_DAYS: &str = "history.retentionDays";
 const HOTKEY_CODE: &str = "hotkey.keyCode";
 const HOTKEY_MODIFIERS: &str = "hotkey.modifiers";
+const FOCUS_MINUTES: &str = "focus.minutes";
+const FOCUS_STATE: &str = "focus.state";
 /// The V key with Command and Shift, in Carbon terms.
 pub const DEFAULT_HOTKEY: (u32, u32) = (9, 256 + 512);
 
@@ -83,6 +94,10 @@ pub fn register() {
     dict.insert(
         &*NSString::from_str(HOTKEY_MODIFIERS),
         &*NSNumber::new_isize(DEFAULT_HOTKEY.1 as isize) as &AnyObject,
+    );
+    dict.insert(
+        &*NSString::from_str(FOCUS_MINUTES),
+        &*NSNumber::new_isize(25) as &AnyObject,
     );
     unsafe { defaults().registerDefaults(&dict) };
 }
@@ -117,4 +132,30 @@ pub fn hotkey_modifiers() -> u32 {
     defaults()
         .integerForKey(&NSString::from_str(HOTKEY_MODIFIERS))
         .clamp(0, 0xffff) as u32
+}
+
+/// Length of a focus session.
+pub fn focus_minutes() -> u32 {
+    defaults()
+        .integerForKey(&NSString::from_str(FOCUS_MINUTES))
+        .clamp(5, 120) as u32
+}
+
+pub fn set_focus_minutes(minutes: u32) {
+    defaults().setInteger_forKey(minutes as isize, &NSString::from_str(FOCUS_MINUTES));
+}
+
+/// The focus timer as it was last saved, or an empty string.
+pub fn focus_state() -> String {
+    defaults()
+        .stringForKey(&NSString::from_str(FOCUS_STATE))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+pub fn set_focus_state(state: &str) {
+    let state = NSString::from_str(state);
+    unsafe {
+        defaults().setObject_forKey(Some(&state), &NSString::from_str(FOCUS_STATE));
+    }
 }

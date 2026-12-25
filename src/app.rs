@@ -17,13 +17,16 @@ use crate::activity::{self, Activities, Activity, GREEN, ORANGE};
 use crate::agents::Agents;
 use crate::clipboard::Monitor;
 use crate::draw::{Rgba, contains};
+use crate::focus::Focus;
 use crate::hotkey;
 use crate::images::Cache;
 use crate::media::{self, Media};
 use crate::notch::{Notch, Page};
 use crate::objc::after;
 use crate::power::Power;
+use crate::presence::{self, Presence};
 use crate::settings::{self, Flag};
+use crate::shelf::Shelf;
 use crate::status::StatusItem;
 use crate::store::Store;
 
@@ -40,6 +43,9 @@ pub struct App {
     pub agents: Agents,
     pub media: Media,
     pub power: Power,
+    pub focus: Focus,
+    pub shelf: Shelf,
+    pub presence: Presence,
     notches: RefCell<Vec<Rc<Notch>>>,
     captures: Cell<u32>,
     screen_timer: RefCell<Option<Retained<NSTimer>>>,
@@ -86,6 +92,9 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
         agents: Agents::new(),
         media: Media::default(),
         power: Power::default(),
+        focus: Focus::load(),
+        shelf: Shelf::default(),
+        presence: Presence::default(),
         notches: RefCell::new(Vec::new()),
         captures: Cell::new(0),
         screen_timer: RefCell::new(None),
@@ -93,12 +102,17 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     app.prune();
+    app.shelf.forget_removed();
+    app.store
+        .prune_tasks(now() - settings::retention_days() * 86_400.0);
     app.rebuild_notches();
     app.clip.sync();
     app.agents.refresh();
+    app.focus.refresh();
     app.power.start();
     activity::watch_caps_lock();
-    media::watch_players();
+    media::watch_players(mtm);
+    presence::watch(mtm);
     app.hotkey_registered.set(hotkey::register(
         settings::hotkey_code(),
         settings::hotkey_modifiers(),
@@ -149,10 +163,19 @@ impl App {
         }
         *self.notches.borrow_mut() = notches;
         self.activity_changed();
+        self.check_full_screen();
     }
 
     fn notch_list(&self) -> Vec<Rc<Notch>> {
         self.notches.borrow().clone()
+    }
+
+    pub fn is_panel_open(&self) -> bool {
+        self.notches.borrow().iter().any(|n| n.is_open())
+    }
+
+    pub fn is_drag_held(&self) -> bool {
+        self.notches.borrow().iter().any(|n| n.is_drag_held())
     }
 
     /// The notch on the screen under the mouse pointer, or the first one.
@@ -189,6 +212,15 @@ impl App {
         }
     }
 
+    /// Runs the timers of the pages that are open on any display, and stops the others.
+    pub fn sync_visible_pages(&self) {
+        let notches = self.notch_list();
+        let shown = |page: Page| notches.iter().any(|n| n.shows(page));
+        self.media.set_visible(shown(Page::Media));
+        self.agents.set_page_visible(shown(Page::Agents));
+        self.focus.set_page_visible(shown(Page::Focus));
+    }
+
     pub fn agents_changed(&self) {
         for notch in self.notch_list() {
             notch.agents_changed();
@@ -198,6 +230,77 @@ impl App {
     pub fn media_changed(&self) {
         for notch in self.notch_list() {
             notch.media_changed();
+        }
+    }
+
+    pub fn focus_changed(&self) {
+        for notch in self.notch_list() {
+            notch.focus_changed();
+        }
+    }
+
+    pub fn tasks_changed(&self) {
+        for notch in self.notch_list() {
+            notch.page_changed(Page::Focus);
+        }
+    }
+
+    pub fn shelf_changed(&self) {
+        for notch in self.notch_list() {
+            notch.page_changed(Page::Shelf);
+        }
+    }
+
+    /// The files on the shelf were looked for on the disk.
+    pub fn shelf_looked(&self) {
+        for notch in self.notch_list() {
+            notch.shelf_looked();
+        }
+    }
+
+    pub fn shelf_thumbnail_ready(&self, path: &str) {
+        for notch in self.notch_list() {
+            notch.shelf_thumbnail_ready(path);
+        }
+    }
+
+    /// True while nobody can see the screen.
+    pub fn is_away(&self) -> bool {
+        self.presence.is_away()
+    }
+
+    /// Someone left the Mac or came back, or Low Power Mode changed. The timers follow.
+    pub fn presence_changed(&self) {
+        if self.is_away() {
+            for notch in self.notch_list() {
+                notch.close();
+            }
+        }
+        self.clip.sync();
+        self.agents.refresh();
+        self.focus.refresh();
+        if !self.is_away() {
+            self.activities.someone_is_back();
+            self.check_full_screen();
+        }
+    }
+
+    /// Hides drawn notches on displays that show a full-screen app. A built-in display is left
+    /// alone, because its camera housing covers the same place anyway.
+    pub fn check_full_screen(&self) {
+        let notches = self.notch_list();
+        // The windows of a locked Mac say nothing about the apps. It is checked again afterwards.
+        if self.is_away() || notches.iter().all(|n| n.geom.has_notch) {
+            return;
+        }
+        if !settings::get(Flag::HideInFullScreen) {
+            notches.iter().for_each(|n| n.set_aside(false));
+            return;
+        }
+        // The first notch is always the one on the main display.
+        let displays: Vec<_> = notches.iter().map(|n| n.geom.screen).collect();
+        for (notch, covered) in notches.iter().zip(presence::full_screen(&displays)) {
+            notch.set_aside(covered && !notch.geom.has_notch);
         }
     }
 
@@ -226,12 +329,16 @@ impl App {
     /// Handles a command sent by "lite-notch ctl".
     pub fn control(&self, command: &str) {
         let mut words = command.split_whitespace();
+        // The rest of the line, for commands that take a path or a sentence.
+        let rest = command.split_once(' ').map_or("", |(_, rest)| rest.trim());
         let Some(notch) = self.active_notch() else {
             return;
         };
         let page = |name: &str| match name {
             "ai" | "agents" => Page::Agents,
             "media" => Page::Media,
+            "shelf" => Page::Shelf,
+            "focus" => Page::Focus,
             _ => Page::Clipboard,
         };
         match words.next().unwrap_or("") {
@@ -258,21 +365,40 @@ impl App {
             }
             // Does what the Return key does in the open panel: pastes or copies the selected clip.
             "activate" => notch.activate_clip(),
+            // Rests as if the Mac was locked, until the panel opens.
+            "rest" => self.presence.pretend_locked(),
+            "shelf" if !rest.is_empty() => self.shelf.add(&[rest.to_string()]),
+            "task" => {
+                if self.store.add_task(rest, now()) {
+                    self.tasks_changed();
+                }
+            }
+            "focus" => match rest {
+                "toggle" => self.focus.toggle(),
+                "stop" => self.focus.stop(),
+                "skip" => self.focus.skip(),
+                _ => {}
+            },
             // Writes what the running app is allowed to do, for checking permissions.
             "status" => {
                 let counts = self.store.counts();
                 let report = format!(
-                    "clipboard access: {}\npaste keystroke allowed: {}\nkeyboard shortcut registered: {}\ncapture paused: {}\nitems: {} ({} pinned)\nnotch windows: {}\npanel open: {}\nagent sessions: {} (scanned {} times)\nlive activity: {}\nbattery: {}\n",
+                    "clipboard access: {}\npaste keystroke allowed: {}\nkeyboard shortcut registered: {}\ncapture paused: {}\nitems: {} ({} pinned)\nshelf: {}\nnotch windows: {}\npanel open: {}\nresting: {}\nagent sessions: {} (scanned {} times, last took {:.1} ms)\nplan limits: {}\nfocus timer: {:?}\nlive activity: {}\nbattery: {}\n",
                     crate::clipboard::access_name(),
                     crate::clipboard::can_paste(),
                     self.hotkey_registered.get(),
                     settings::get(Flag::Paused),
                     counts.all,
                     counts.pinned,
+                    self.store.shelf().len(),
                     self.notches.borrow().len(),
                     notch.is_open(),
+                    self.is_away(),
                     self.agents.sessions().len(),
                     self.agents.scans(),
+                    self.agents.scan_ms(),
+                    self.agents.accounts().len(),
+                    self.focus.clock().run,
                     self.activities
                         .current()
                         .map_or("none".to_string(), |a| format!("{} {}", a.icon, a.label)),

@@ -1,7 +1,9 @@
-//! Lists local coding-agent sessions (Claude Code, Codex) from the files those tools write.
+//! Lists local coding-agent sessions (Claude Code, Codex) from the files those tools write, and
+//! how much of their plans is used.
 
 mod claude;
 mod codex;
+mod limits;
 mod tail;
 mod tree;
 
@@ -10,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
+
+pub use limits::{Account, Limits, NEARLY_USED, Notice, USED_UP, Watch, Window};
 
 const WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_SESSIONS: usize = 20;
@@ -88,6 +92,11 @@ impl Scanner {
         });
         sessions.truncate(MAX_SESSIONS);
         sessions
+    }
+
+    /// The plan limits in the newest Codex rollout that has any, as of the last scan.
+    pub fn codex_limits(&self) -> Option<Account> {
+        self.codex.limits()
     }
 }
 

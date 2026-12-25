@@ -21,15 +21,16 @@ use crate::settings::{self, Flag};
 use crate::store::NewItem;
 
 const POLL_SECONDS: f64 = 0.5;
+const SAVER_POLL_SECONDS: f64 = 1.0;
 const MAX_TEXT_BYTES: usize = 1_000_000;
 const MAX_RICH_BYTES: usize = 512 * 1024;
 const MAX_IMAGE_BYTES: usize = 40 * 1024 * 1024;
 const MAX_SEARCH_CHARS: usize = 20_000;
 const THUMB_PIXELS: f64 = 448.0;
 
-const TYPE_FILE_URL: &str = "public.file-url";
-const TYPE_PNG: &str = "public.png";
-const TYPE_TIFF: &str = "public.tiff";
+pub const TYPE_FILE_URL: &str = "public.file-url";
+pub const TYPE_PNG: &str = "public.png";
+pub const TYPE_TIFF: &str = "public.tiff";
 const TYPE_RTF: &str = "public.rtf";
 const TYPE_HTML: &str = "public.html";
 
@@ -50,37 +51,53 @@ unsafe extern "C" {
 }
 
 pub struct Monitor {
-    last_change: Cell<isize>,
+    /// Change counter of the pasteboard when it was last read. None while capture is paused,
+    /// because what is copied then is not recorded later either.
+    last_change: Cell<Option<isize>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
+    /// Seconds between looks. Zero while capture is paused or nobody is at the Mac.
+    interval: Cell<f64>,
 }
 
 impl Monitor {
     pub fn new() -> Monitor {
         Monitor {
-            last_change: Cell::new(0),
+            last_change: Cell::new(None),
             timer: RefCell::new(None),
+            interval: Cell::new(0.0),
         }
     }
 
-    /// Runs the poll unless capture is paused. NSPasteboard has no change notification, so
-    /// its change counter is read on a timer.
+    /// Runs the poll unless capture is paused or nobody is at the Mac. NSPasteboard has no change
+    /// notification, so its change counter is read on a timer.
     pub fn sync(&self) {
-        let mut poll = self.timer.borrow_mut();
-        if settings::get(Flag::Paused) {
-            if let Some(old) = poll.take() {
-                old.invalidate();
-            }
-        } else if poll.is_none() {
+        let paused = settings::get(Flag::Paused);
+        if paused {
+            self.last_change.set(None);
+        } else if self.last_change.get().is_none() {
             // What is on the pasteboard now was copied before the app was watching.
             self.last_change
-                .set(NSPasteboard::generalPasteboard().changeCount());
-            *poll = Some(timer(POLL_SECONDS, true, || app().clip.tick()));
+                .set(Some(NSPasteboard::generalPasteboard().changeCount()));
+        }
+        let interval = if paused || app().is_away() {
+            0.0
+        } else if app().presence.saves_power() {
+            SAVER_POLL_SECONDS
+        } else {
+            POLL_SECONDS
+        };
+        if interval == self.interval.replace(interval) {
+            return;
+        }
+        let next = (interval > 0.0).then(|| timer(interval, true, || app().clip.tick()));
+        if let Some(old) = std::mem::replace(&mut *self.timer.borrow_mut(), next) {
+            old.invalidate();
         }
     }
 
     fn tick(&self) {
         let pb = NSPasteboard::generalPasteboard();
-        let change = pb.changeCount();
+        let change = Some(pb.changeCount());
         if change == self.last_change.get() {
             return;
         }
@@ -96,7 +113,9 @@ impl Monitor {
 
     // Records the change made by our own write so the next tick does not treat it as a new copy.
     fn mark_own_write(&self, pb: &NSPasteboard) {
-        self.last_change.set(pb.changeCount());
+        if self.last_change.get().is_some() {
+            self.last_change.set(Some(pb.changeCount()));
+        }
     }
 }
 
@@ -248,7 +267,8 @@ fn capture(pb: &NSPasteboard) -> Option<(i64, bool)> {
     Some((id, existed))
 }
 
-fn file_paths(pb: &NSPasteboard) -> Vec<String> {
+/// Paths of the files on a pasteboard.
+pub fn file_paths(pb: &NSPasteboard) -> Vec<String> {
     let Some(items) = pb.pasteboardItems() else {
         return Vec::new();
     };
@@ -259,6 +279,41 @@ fn file_paths(pb: &NSPasteboard) -> Vec<String> {
         .filter_map(|url| url.path())
         .map(|path| path.to_string())
         .collect()
+}
+
+fn write_files(pb: &NSPasteboard, paths: &[String]) -> bool {
+    let urls: Vec<Retained<NSURL>> = paths
+        .iter()
+        .map(|p| NSURL::fileURLWithPath(&ns(p)))
+        .collect();
+    pb.clearContents();
+    let objects = NSArray::from_retained_slice(&urls);
+    // SAFETY: NSURL implements NSPasteboardWriting.
+    unsafe { pb.writeObjects(&*(Retained::as_ptr(&objects) as *const NSArray<_>)) }
+}
+
+/// Copies files that are not in the history yet. The monitor then records them like any copy.
+pub fn copy_files(paths: &[String]) {
+    if !paths.is_empty() {
+        write_files(&NSPasteboard::generalPasteboard(), paths);
+    }
+}
+
+/// Copies text that is not in the history yet. The monitor then records it like any copy.
+pub fn copy_text(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    pb.setString_forType(&ns(text), unsafe { NSPasteboardTypeString });
+}
+
+/// Shows files in Finder.
+pub fn reveal(paths: &[String]) {
+    let urls: Vec<Retained<NSURL>> = paths
+        .iter()
+        .map(|p| NSURL::fileURLWithPath(&ns(p)))
+        .collect();
+    NSWorkspace::sharedWorkspace()
+        .activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
 }
 
 /// Puts a stored item back on the pasteboard. Returns false when the item is gone.
@@ -277,14 +332,8 @@ pub fn copy_item(id: i64, kind: Kind) -> bool {
         }
         Kind::Files => match store.full_text(id) {
             Some(paths) => {
-                let urls: Vec<Retained<NSURL>> = paths
-                    .lines()
-                    .map(|p| NSURL::fileURLWithPath(&ns(p)))
-                    .collect();
-                pb.clearContents();
-                let objects = NSArray::from_retained_slice(&urls);
-                // SAFETY: NSURL implements NSPasteboardWriting.
-                unsafe { pb.writeObjects(&*(Retained::as_ptr(&objects) as *const NSArray<_>)) }
+                let paths: Vec<String> = paths.lines().map(str::to_string).collect();
+                write_files(&pb, &paths)
             }
             None => false,
         },

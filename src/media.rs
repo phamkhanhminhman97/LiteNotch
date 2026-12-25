@@ -2,18 +2,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::ptr::NonNull;
 
-use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use now_playing::{Command, MUSIC_NOTIFICATION, NowPlaying, SPOTIFY_NOTIFICATION};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSEvent, NSImage, NSRunningApplication};
-use objc2_foundation::{
-    NSData, NSDistributedNotificationCenter, NSNotification, NSPoint, NSRect, NSString, NSTimer,
-};
+use objc2_foundation::{NSData, NSNotification, NSPoint, NSRect, NSString, NSTimer};
 
 use crate::activity::{Activity, short};
 use crate::app::{app, now};
@@ -23,7 +19,7 @@ use crate::draw::{
     fill_rrect, rect,
 };
 use crate::notch::{BODY_H, Notch, OPEN_W};
-use crate::objc::{Canvas, Handler, after, ns, timer};
+use crate::objc::{Canvas, Handler, after, ns, on_distributed, timer};
 use crate::settings::{self, Flag};
 
 /// The page asks the system again after this many one-second ticks.
@@ -81,10 +77,18 @@ impl Media {
             *self.artwork.borrow_mut() = image;
         }
         // The decoded picture is kept, so the encoded bytes can go.
-        *self.now.borrow_mut() = np.map(|np| NowPlaying {
+        let mut now = self.now.borrow_mut();
+        // Some browsers leave the length out of later reports about the same song.
+        let known = np.as_ref().and_then(|np| {
+            let same = |old: &&NowPlaying| old.title == np.title && old.artist == np.artist;
+            now.as_ref().filter(same).and_then(|old| old.duration)
+        });
+        *now = np.map(|np| NowPlaying {
             artwork: None,
+            duration: np.duration.or(known),
             ..np
         });
+        drop(now);
         app().media_changed();
     }
 
@@ -155,9 +159,8 @@ impl Media {
 }
 
 /// Listens for the track announcements of Spotify and Apple Music.
-pub fn watch_players() {
-    let block = RcBlock::new(|note: NonNull<NSNotification>| {
-        let note = unsafe { note.as_ref() };
+pub fn watch_players(mtm: MainThreadMarker) {
+    let announced = |note: &NSNotification| {
         let Some(info) = note.userInfo() else { return };
         let pairs: Vec<(String, String)> = ["Name", "Artist", "Album", "Player State"]
             .iter()
@@ -172,14 +175,9 @@ pub fn watch_players() {
         if let Some(np) = now_playing::from_notification(&note.name().to_string(), &pairs) {
             app().media.announced(np);
         }
-    });
-    let center = NSDistributedNotificationCenter::defaultCenter();
+    };
     for name in [SPOTIFY_NOTIFICATION, MUSIC_NOTIFICATION] {
-        let observer = unsafe {
-            center.addObserverForName_object_queue_usingBlock(Some(&ns(name)), None, None, &block)
-        };
-        // The observation lasts for the life of the process.
-        std::mem::forget(observer);
+        on_distributed(mtm, name, announced);
     }
 }
 

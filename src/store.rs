@@ -1,15 +1,19 @@
-//! Clipboard history in SQLite. Image bytes live in files next to the database.
+//! Clipboard history, shelf and tasks in SQLite. Image bytes live in files next to the database.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Result, params, params_from_iter};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, Result, params, params_from_iter};
 
 use crate::classify::{Kind, Query};
 
+const FILE: &str = "history.sqlite";
 /// Characters of text loaded for a card. The full text is read again when pasting.
 const PREVIEW_CHARS: usize = 600;
+/// Files the shelf holds. Adding more takes the oldest ones off.
+const MAX_SHELF: i64 = 60;
+const MAX_TASK_CHARS: usize = 200;
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -45,17 +49,54 @@ pub struct Counts {
     pub by_kind: [i64; 5],
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShelfItem {
+    pub id: i64,
+    pub path: String,
+    /// The file is no longer where it was, and could not be found elsewhere.
+    pub missing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    pub id: i64,
+    pub text: String,
+    pub done: bool,
+}
+
 pub struct Store {
     conn: Connection,
     dir: PathBuf,
 }
 
 impl Store {
+    /// Opens the database. One that SQLite cannot read is renamed and kept, and a new one starts.
     pub fn open(dir: &Path) -> Result<Store> {
+        let opened = Store::open_file(dir);
+        let damaged = opened.as_ref().err().is_some_and(|error| {
+            matches!(
+                error.sqlite_error_code(),
+                Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+            )
+        });
+        if !damaged {
+            return opened;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        for suffix in ["", "-wal", "-shm"] {
+            let name = format!("{FILE}{suffix}");
+            let _ = std::fs::rename(dir.join(&name), dir.join(format!("damaged-{stamp}-{name}")));
+        }
+        Store::open_file(dir)
+    }
+
+    fn open_file(dir: &Path) -> Result<Store> {
         for sub in ["images", "thumbs"] {
             let _ = std::fs::create_dir_all(dir.join(sub));
         }
-        let conn = Connection::open(dir.join("history.sqlite"))?;
+        let conn = Connection::open(dir.join(FILE))?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         Store::with_connection(conn, dir.to_path_buf())
     }
@@ -86,7 +127,21 @@ impl Store {
                 html     BLOB
             );
             CREATE INDEX IF NOT EXISTS items_ts ON items(ts DESC);
-            CREATE INDEX IF NOT EXISTS items_hash ON items(hash);",
+            CREATE INDEX IF NOT EXISTS items_hash ON items(hash);
+            CREATE TABLE IF NOT EXISTS shelf (
+                id       INTEGER PRIMARY KEY AUTOINCREMENT,
+                path     TEXT NOT NULL UNIQUE,
+                bookmark BLOB,
+                ts       REAL NOT NULL,
+                removed  REAL
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id      INTEGER PRIMARY KEY AUTOINCREMENT,
+                text    TEXT NOT NULL,
+                created REAL NOT NULL,
+                done    REAL,
+                removed REAL
+            );",
         )?;
         Ok(Store { conn, dir })
     }
@@ -276,6 +331,174 @@ impl Store {
         self.conn
             .execute("DELETE FROM items WHERE pinned = 0", [])
             .unwrap_or(0)
+    }
+
+    /// Files on the shelf, the newest first.
+    pub fn shelf(&self) -> Vec<ShelfItem> {
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT id, path FROM shelf WHERE removed IS NULL ORDER BY ts DESC, id DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| {
+            Ok(ShelfItem {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                missing: false,
+            })
+        });
+        rows.map_or_else(|_| Vec::new(), |rows| rows.filter_map(Result::ok).collect())
+    }
+
+    /// Puts a file at the front of the shelf, whether or not it was there before.
+    pub fn shelf_add(&self, path: &str, bookmark: Option<&[u8]>, ts: f64) {
+        let _ = self.conn.execute(
+            "INSERT INTO shelf (path, bookmark, ts) VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET bookmark = ?2, ts = ?3, removed = NULL",
+            params![path, bookmark, ts],
+        );
+        let _ = self.conn.execute(
+            "UPDATE shelf SET removed = ?1 WHERE removed IS NULL AND id NOT IN
+             (SELECT id FROM shelf WHERE removed IS NULL ORDER BY ts DESC, id DESC LIMIT ?2)",
+            params![ts, MAX_SHELF],
+        );
+    }
+
+    pub fn shelf_bookmark(&self, id: i64) -> Option<Vec<u8>> {
+        self.conn
+            .query_row(
+                "SELECT bookmark FROM shelf WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// The file was found at a new path.
+    pub fn shelf_moved(&self, id: i64, path: &str) {
+        let _ = self.conn.execute(
+            "UPDATE OR REPLACE shelf SET path = ?1 WHERE id = ?2",
+            params![path, id],
+        );
+    }
+
+    /// Marks items as removed at the given time. They stay in the table so they can come back.
+    pub fn shelf_remove(&self, ids: &[i64], ts: f64) {
+        for id in ids {
+            let _ = self.conn.execute(
+                "UPDATE shelf SET removed = ?1 WHERE id = ?2",
+                params![ts, id],
+            );
+        }
+    }
+
+    pub fn shelf_has_removed(&self, since: f64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM shelf WHERE removed >= ?1)",
+                params![since],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    pub fn shelf_restore_removed(&self) {
+        let _ = self.conn.execute("UPDATE shelf SET removed = NULL", []);
+    }
+
+    /// Deletes the removed items and returns their paths.
+    pub fn shelf_forget_removed(&self) -> Vec<String> {
+        let Ok(mut stmt) = self
+            .conn
+            .prepare_cached("DELETE FROM shelf WHERE removed IS NOT NULL RETURNING path")
+        else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| row.get(0));
+        rows.map_or_else(|_| Vec::new(), |rows| rows.filter_map(Result::ok).collect())
+    }
+
+    /// Open tasks, the oldest first, then the ones completed since the given time.
+    pub fn tasks(&self, done_since: f64) -> Vec<Task> {
+        let Ok(mut stmt) = self.conn.prepare_cached(
+            "SELECT id, text, done IS NOT NULL FROM tasks
+             WHERE removed IS NULL AND (done IS NULL OR done >= ?1)
+             ORDER BY done IS NOT NULL, done DESC, created, id",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![done_since], |row| {
+            Ok(Task {
+                id: row.get(0)?,
+                text: row.get(1)?,
+                done: row.get(2)?,
+            })
+        });
+        rows.map_or_else(|_| Vec::new(), |rows| rows.filter_map(Result::ok).collect())
+    }
+
+    /// Adds a task on one line. Returns false for blank text.
+    pub fn add_task(&self, text: &str, ts: f64) -> bool {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let line: String = words.join(" ").chars().take(MAX_TASK_CHARS).collect();
+        !line.is_empty()
+            && self
+                .conn
+                .execute(
+                    "INSERT INTO tasks (text, created) VALUES (?1, ?2)",
+                    params![line, ts],
+                )
+                .is_ok()
+    }
+
+    /// Completes a task at the given time, or opens it again.
+    pub fn set_task_done(&self, id: i64, done: Option<f64>) {
+        let _ = self.conn.execute(
+            "UPDATE tasks SET done = ?1 WHERE id = ?2",
+            params![done, id],
+        );
+    }
+
+    /// Marks a task as removed at the given time. It stays in the table so it can come back.
+    pub fn remove_task(&self, id: i64, ts: f64) {
+        let _ = self.conn.execute(
+            "UPDATE tasks SET removed = ?1 WHERE id = ?2",
+            params![ts, id],
+        );
+    }
+
+    pub fn remove_done_tasks(&self, ts: f64) {
+        let _ = self.conn.execute(
+            "UPDATE tasks SET removed = ?1 WHERE done IS NOT NULL AND removed IS NULL",
+            params![ts],
+        );
+    }
+
+    pub fn has_removed_tasks(&self, since: f64) -> bool {
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE removed >= ?1)",
+                params![since],
+                |row| row.get(0),
+            )
+            .unwrap_or(false)
+    }
+
+    /// Brings back what the last removal took.
+    pub fn restore_tasks(&self) {
+        let _ = self.conn.execute(
+            "UPDATE tasks SET removed = NULL WHERE removed = (SELECT MAX(removed) FROM tasks)",
+            [],
+        );
+    }
+
+    /// Deletes removed tasks, and the ones completed before the cutoff.
+    pub fn prune_tasks(&self, cutoff_ts: f64) {
+        let _ = self.conn.execute(
+            "DELETE FROM tasks WHERE removed IS NOT NULL OR done < ?1",
+            params![cutoff_ts],
+        );
     }
 
     /// Removes image and thumbnail files whose item no longer exists.
@@ -479,5 +702,111 @@ mod tests {
         let (rtf, html) = store.rich(id);
         assert_eq!(rtf.as_deref(), Some(&b"{\\rtf1 bold}"[..]));
         assert_eq!(html, None);
+    }
+
+    #[test]
+    fn a_damaged_database_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("lite-notch-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "not a database, just some text".repeat(40)).unwrap();
+        let store = Store::open(&dir).unwrap();
+        assert!(store.add_task("works again", 0.0));
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.starts_with("damaged-")), "{names:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shelf_keeps_order_and_gives_back_what_was_removed() {
+        let store = Store::in_memory();
+        let paths = |store: &Store| -> Vec<String> {
+            store.shelf().into_iter().map(|item| item.path).collect()
+        };
+        for (i, path) in ["/a", "/b", "/c"].iter().enumerate() {
+            store.shelf_add(path, Some(b"mark"), i as f64);
+        }
+        assert_eq!(paths(&store), ["/c", "/b", "/a"]);
+        // Dropping a file again moves it to the front.
+        store.shelf_add("/a", None, 5.0);
+        assert_eq!(paths(&store), ["/a", "/c", "/b"]);
+
+        let first = store.shelf()[0].id;
+        store.shelf_remove(&[first], 10.0);
+        assert_eq!(paths(&store), ["/c", "/b"]);
+        assert!(store.shelf_has_removed(10.0));
+        assert!(!store.shelf_has_removed(11.0));
+        store.shelf_restore_removed();
+        assert_eq!(paths(&store), ["/a", "/c", "/b"]);
+
+        store.shelf_remove(&[first], 20.0);
+        assert_eq!(store.shelf_forget_removed(), ["/a"]);
+        store.shelf_restore_removed();
+        assert_eq!(paths(&store), ["/c", "/b"]);
+    }
+
+    #[test]
+    fn shelf_takes_the_oldest_off_when_full() {
+        let store = Store::in_memory();
+        for i in 0..MAX_SHELF + 2 {
+            store.shelf_add(&format!("/{i}"), None, i as f64);
+        }
+        let items = store.shelf();
+        assert_eq!(items.len() as i64, MAX_SHELF);
+        assert_eq!(items.last().unwrap().path, "/2");
+    }
+
+    #[test]
+    fn a_moved_file_replaces_an_older_entry_for_its_new_path() {
+        let store = Store::in_memory();
+        store.shelf_add("/new", None, 1.0);
+        store.shelf_add("/old", None, 2.0);
+        let moved = store.shelf()[0].id;
+        store.shelf_moved(moved, "/new");
+        let items = store.shelf();
+        assert_eq!((items.len(), items[0].id), (1, moved));
+    }
+
+    #[test]
+    fn tasks_list_open_ones_first_and_hide_old_completed_ones() {
+        let store = Store::in_memory();
+        assert!(!store.add_task("   ", 0.0));
+        for (i, text) in ["  buy   milk ", "ship", "call"].iter().enumerate() {
+            assert!(store.add_task(text, i as f64));
+        }
+        let texts = |since: f64| -> Vec<(String, bool)> {
+            store
+                .tasks(since)
+                .into_iter()
+                .map(|t| (t.text, t.done))
+                .collect()
+        };
+        let id = store.tasks(0.0)[0].id;
+        store.set_task_done(id, Some(100.0));
+        let order = [("ship", false), ("call", false), ("buy milk", true)]
+            .map(|(text, done)| (text.to_string(), done));
+        assert_eq!(texts(50.0), order);
+        assert_eq!(texts(200.0), order[..2]);
+        store.set_task_done(id, None);
+        assert_eq!(texts(200.0)[0].0, "buy milk");
+        store.set_task_done(id, Some(300.0));
+        store.remove_done_tasks(400.0);
+        assert_eq!(texts(0.0).len(), 2);
+        assert!(store.has_removed_tasks(400.0) && !store.has_removed_tasks(401.0));
+
+        // Undo takes back the last removal only.
+        let ship = store.tasks(0.0)[0].id;
+        store.remove_task(ship, 500.0);
+        store.restore_tasks();
+        assert_eq!(texts(0.0).len(), 2);
+        store.restore_tasks();
+        assert_eq!(texts(0.0).len(), 3);
+        store.remove_task(ship, 600.0);
+        store.prune_tasks(350.0);
+        store.restore_tasks();
+        assert_eq!(texts(0.0), [("call".to_string(), false)]);
     }
 }

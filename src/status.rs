@@ -123,6 +123,17 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
             app().rebuild_notches();
         },
     );
+    menu.toggle(
+        "Hide in Full-Screen Apps",
+        settings::get(Flag::HideInFullScreen),
+        || {
+            flip(Flag::HideInFullScreen);
+            app().check_full_screen();
+        },
+    );
+    menu.toggle("Focus Timer Sound", settings::get(Flag::FocusSound), || {
+        flip(Flag::FocusSound)
+    });
 
     let mut activities = Menu::new(mtm);
     for (title, flag) in [
@@ -130,6 +141,7 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
         ("Battery and Charging", Flag::Battery),
         ("Copy Confirmation", Flag::CopyFeedback),
         ("Agent Sessions", Flag::AgentActivity),
+        ("AI Plan Limits", Flag::LimitActivity),
         ("Now Playing", Flag::MusicActivity),
     ] {
         activities.toggle(title, settings::get(flag), move || flip(flag));
@@ -176,8 +188,15 @@ fn login_service() -> Option<Retained<AnyObject>> {
 /// None when the binary runs outside an app bundle, where a login item cannot be registered.
 fn login_item_enabled() -> Option<bool> {
     let service = login_service()?;
-    let status: isize = unsafe { msg_send![&*service, status] };
-    Some(status == 1)
+    Some(login_status(&service) == LOGIN_ENABLED)
+}
+
+/// Values of SMAppServiceStatus.
+const LOGIN_ENABLED: isize = 1;
+const LOGIN_NEEDS_APPROVAL: isize = 2;
+
+fn login_status(service: &AnyObject) -> isize {
+    unsafe { msg_send![service, status] }
 }
 
 fn set_login_item(enabled: bool) {
@@ -192,4 +211,11 @@ fn set_login_item(enabled: bool) {
             msg_send![&*service, unregisterAndReturnError: error]
         }
     };
+    // Someone who once switched the item off in System Settings has to allow it there again.
+    if enabled
+        && login_status(&service) == LOGIN_NEEDS_APPROVAL
+        && let Some(class) = AnyClass::get(c"SMAppService")
+    {
+        let _: () = unsafe { msg_send![class, openSystemSettingsLoginItems] };
+    }
 }

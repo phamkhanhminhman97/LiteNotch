@@ -11,11 +11,12 @@ use objc2_app_kit::{
     NSBezierPath, NSColor, NSCompositingOperation, NSFont, NSFontAttributeName, NSFontWeightBold,
     NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
     NSGradient, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSLineBreakMode,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSRectFillUsingOperation,
-    NSStringDrawing, NSStringDrawingDeprecated, NSStringDrawingOptions, NSTextAlignment,
+    NSLineCapStyle, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSRectFillUsingOperation, NSStrikethroughStyleAttributeName, NSStringDrawing,
+    NSStringDrawingDeprecated, NSStringDrawingOptions, NSTextAlignment,
 };
 use objc2_foundation::{
-    NSAttributedStringKey, NSMutableDictionary, NSPoint, NSRect, NSSize, NSString,
+    NSAttributedStringKey, NSMutableDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString,
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -110,6 +111,22 @@ pub fn fill_gradient(r: NSRect, top: Rgba, bottom: Rgba) {
     }
 }
 
+/// Part of a ring, clockwise from the top.
+pub fn stroke_arc(center: NSPoint, radius: f64, width: f64, fraction: f64, color: Rgba) {
+    let path = NSBezierPath::bezierPath();
+    // Angles run clockwise in a flipped view, and -90 degrees is the top.
+    path.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle(
+        center,
+        radius,
+        -90.0,
+        -90.0 + 360.0 * fraction.clamp(0.0, 1.0),
+    );
+    path.setLineWidth(width);
+    path.setLineCapStyle(NSLineCapStyle::Round);
+    color.ns().setStroke();
+    path.stroke();
+}
+
 /// Runs f with drawing clipped to a rounded rectangle.
 pub fn clipped(r: NSRect, radius: f64, f: impl FnOnce()) {
     NSGraphicsContext::saveGraphicsState_class();
@@ -132,9 +149,12 @@ pub struct Text {
     pub weight: Weight,
     pub color: Rgba,
     pub mono: bool,
+    /// Digits of equal width, so a changing number keeps its place.
+    pub tabular: bool,
     pub center: bool,
     pub right: bool,
     pub wrap: bool,
+    pub strike: bool,
 }
 
 impl Text {
@@ -144,9 +164,11 @@ impl Text {
             weight: Weight::Regular,
             color,
             mono: false,
+            tabular: false,
             center: false,
             right: false,
             wrap: false,
+            strike: false,
         }
     }
 
@@ -165,8 +187,19 @@ impl Text {
         self
     }
 
+    pub const fn tabular(mut self) -> Text {
+        self.tabular = true;
+        self
+    }
+
     pub const fn right(mut self) -> Text {
         self.right = true;
+        self
+    }
+
+    /// Draws a line through the text.
+    pub const fn strike(mut self) -> Text {
+        self.strike = true;
         self
     }
 
@@ -187,6 +220,8 @@ impl Text {
         };
         if self.mono {
             NSFont::monospacedSystemFontOfSize_weight(self.size, weight)
+        } else if self.tabular {
+            NSFont::monospacedDigitSystemFontOfSize_weight(self.size, weight)
         } else {
             NSFont::systemFontOfSize_weight(self.size, weight)
         }
@@ -212,6 +247,12 @@ impl Text {
                 &*self.color.ns() as &AnyObject,
             );
             dict.insert(NSParagraphStyleAttributeName, &*para as &AnyObject);
+            if self.strike {
+                dict.insert(
+                    NSStrikethroughStyleAttributeName,
+                    &*NSNumber::new_isize(1) as &AnyObject,
+                );
+            }
         }
         dict
     }
