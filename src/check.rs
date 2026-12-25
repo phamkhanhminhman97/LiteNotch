@@ -66,7 +66,6 @@ pub fn run() {
         ("Buttons tell their names", Check::names),
         ("The pin keeps the panel open", Check::pin),
         ("The pin outlives the keyboard", Check::pin_and_keyboard),
-        ("The pin outlives a locked Mac", Check::pin_and_lock),
         (
             "An alert is seen once the panel closes",
             Check::alert_under_panel,
@@ -77,6 +76,7 @@ pub fn run() {
         ),
         ("The menu of the panel opens the clipboard", Check::menu),
         ("A new clip does not move the selection", Check::selection),
+        ("The pin outlives a locked Mac", Check::pin_and_lock),
         ("A promised file never comes", Check::broken_promise),
         ("The settings window changes settings", Check::settings),
         ("The right app comes back to the front", Check::front),
@@ -432,7 +432,6 @@ impl Check {
 
     fn pin_and_lock(&self) {
         let notch = &self.main;
-        clip("a clip to copy", 0.0);
         stand_in::set_pointer(on_notch(notch));
         app().hotkey_pressed();
         wait(MOMENT);
@@ -517,7 +516,7 @@ impl Check {
             "it begins with Open Clipboard",
             first.is_some_and(|t| t.starts_with("Open Clipboard")),
         );
-        notch.track_menu(|| menu.menu.performActionForItemAtIndex(0));
+        notch.show_menu(menu, |menu| menu.menu.performActionForItemAtIndex(0));
         wait(MOMENT);
         self.that("the clipboard shows", notch.shows(Page::Clipboard));
         self.that("ready to search", desk::has_keyboard(&notch.panel));

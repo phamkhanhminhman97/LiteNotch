@@ -9,12 +9,9 @@ use std::time::{Instant, SystemTime};
 use agent_sessions::{
     Account, AgentKind, Limits, NEARLY_USED, Notice, Scanner, Session, Status, USED_UP, Watch,
 };
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSApplicationActivationOptions, NSBorderType, NSEvent, NSRunningApplication,
-    NSScrollElasticity, NSScrollView,
-};
+use objc2_app_kit::{NSApplicationActivationOptions, NSEvent, NSRunningApplication, NSScrollView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSTimer};
 
 use crate::activity::{Activity, GREEN, ORANGE, RED, Standing, short};
@@ -26,7 +23,7 @@ use crate::draw::{
     rect,
 };
 use crate::notch::{BODY_H, Notch, OPEN_W, Page};
-use crate::objc::{Canvas, Handler, local_time, ns, timer};
+use crate::objc::{Canvas, Handler, local_time, ns, scroll_view, timer};
 use crate::settings::{self, Flag};
 
 // Codex keeps its session file open while it appends, and FSEvents reports a file only when it
@@ -516,18 +513,9 @@ impl AgentsPage {
     pub fn new(mtm: MainThreadMarker, notch: &Rc<Notch>) -> Rc<AgentsPage> {
         let view = Canvas::new(mtm, rect(0.0, notch.geom.strip_h(), OPEN_W, BODY_H));
         view.track_mouse();
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            rect(0.0, HEADER_H, OPEN_W, LIST_H),
-        );
-        scroll.setDrawsBackground(false);
-        scroll.setBorderType(NSBorderType::NoBorder);
-        scroll.setHasVerticalScroller(false);
-        scroll.setHasHorizontalScroller(false);
-        scroll.setHorizontalScrollElasticity(NSScrollElasticity::None);
         let rows = Canvas::new(mtm, rect(0.0, 0.0, OPEN_W, LIST_H));
         rows.track_mouse();
-        scroll.setDocumentView(Some(&rows));
+        let scroll = scroll_view(mtm, rect(0.0, HEADER_H, OPEN_W, LIST_H), &rows, false);
         view.addSubview(&scroll);
         view.setHidden(true);
 

@@ -4,3 +4,5 @@ app_mb = 2.0
 cpu_percent = 0.25
 wakeups_per_second = 3.0
 memory_mb = 22.0
+# After every page was drawn once.
+memory_after_use_mb = 30.0

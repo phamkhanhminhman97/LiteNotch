@@ -4,8 +4,10 @@ resolver = "3"
 
 [package]
 name = "lite-notch"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
+# File::try_lock came with this version.
+rust-version = "1.89"
 description = "A small notch utility for macOS: clipboard history and glanceable activities"
 publish = false
 

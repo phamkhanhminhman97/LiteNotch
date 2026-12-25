@@ -386,7 +386,8 @@ fn choose(number: Number, value: isize) {
 
 enum Widget {
     Switch(Retained<NSSwitch>),
-    Choice(Retained<NSPopUpButton>, RefCell<Vec<isize>>),
+    /// The menu, and the values it shows.
+    Choice(Retained<NSPopUpButton>, Rc<RefCell<Vec<isize>>>),
     Button(Retained<NSButton>),
 }
 
@@ -415,9 +416,7 @@ impl Line {
                 view.setControlSize(NSControlSize::Small);
                 Widget::Switch(view)
             }
-            Control::Choice(..) => {
-                Widget::Choice(NSPopUpButton::new(mtm), RefCell::new(Vec::new()))
-            }
+            Control::Choice(..) => Widget::Choice(NSPopUpButton::new(mtm), Rc::default()),
             Control::Shortcut | Control::Button(..) => {
                 let view =
                     unsafe { NSButton::buttonWithTitle_target_action(&ns(""), None, None, mtm) };
@@ -440,15 +439,13 @@ impl Line {
                     app().settings_window.refresh();
                 })
             }
-            Widget::Choice(view, _) => {
-                let view = view.clone();
+            Widget::Choice(view, shown) => {
+                let (view, shown) = (view.clone(), shown.clone());
                 Target::new(mtm, move || {
-                    if let Control::Choice(number, offered) = control {
-                        let values = choices(offered, settings::number(number));
-                        let index = view.indexOfSelectedItem().max(0) as usize;
-                        if let Some(value) = values.get(index) {
-                            choose(number, *value);
-                        }
+                    let index = view.indexOfSelectedItem().max(0) as usize;
+                    let value = shown.borrow().get(index).copied();
+                    if let (Control::Choice(number, _), Some(value)) = (control, value) {
+                        choose(number, value);
                     }
                 })
             }

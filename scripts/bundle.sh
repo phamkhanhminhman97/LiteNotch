@@ -15,6 +15,11 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resourc
 cp "$target/lite-notch" "$app/Contents/MacOS/lite-notch"
 cp "$target/libnow_playing_helper.dylib" "$app/Contents/Frameworks/libnow_playing_helper.dylib"
 cp packaging/Info.plist "$app/Contents/Info.plist"
+# The version is written down once, in Cargo.toml.
+version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    plutil -replace "$key" -string "$version" "$app/Contents/Info.plist"
+done
 cp packaging/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 
 # An ad-hoc signature changes with every build, so macOS asks again for the Accessibility permission.

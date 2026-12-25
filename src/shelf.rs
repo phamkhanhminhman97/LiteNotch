@@ -13,8 +13,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSBorderType, NSEvent, NSFilePromiseReceiver, NSImage, NSPasteboard, NSScrollElasticity,
-    NSScrollView, NSSharingService, NSSharingServiceNameSendViaAirDrop, NSWorkspace,
+    NSEvent, NSFilePromiseReceiver, NSImage, NSPasteboard, NSScrollView, NSSharingService,
+    NSSharingServiceNameSendViaAirDrop, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSError, NSFileManager, NSOperationQueue, NSPoint,
@@ -31,8 +31,8 @@ use crate::draw::{
 };
 use crate::images;
 use crate::menu::Menu;
-use crate::notch::{BODY_H, Notch, OPEN_W};
-use crate::objc::{Canvas, DragObject, Handler, Target, ns};
+use crate::notch::{BODY_H, Notch, OPEN_W, Page};
+use crate::objc::{Canvas, DragObject, Handler, Target, ns, scroll_view};
 use crate::store::ShelfItem;
 
 /// How far the pointer moves with the button down before a click becomes a drag.
@@ -98,7 +98,7 @@ impl Shelf {
                 store.shelf_add(&path, bookmark.as_deref(), now());
             }
         }
-        app().shelf_changed();
+        app().page_changed(Page::Shelf);
     }
 
     fn take_promises(&self, pb: &NSPasteboard) -> bool {
@@ -141,6 +141,13 @@ impl Shelf {
     pub fn received(&self, path: Option<String>) {
         self.receiving.set(self.receiving.get().saturating_sub(1));
         self.add(path.as_slice());
+        if path.is_none() {
+            app().tell_not_saved();
+            // Another file that is still on its way needs its folder.
+            if self.receiving.get() == 0 {
+                remove_empty_folders();
+            }
+        }
     }
 
     fn take_image(&self, pb: &NSPasteboard) -> bool {
@@ -231,7 +238,7 @@ impl Shelf {
     fn remove(&self, ids: &[i64]) {
         self.forget_removed();
         app().store.shelf_remove(ids, now());
-        app().shelf_changed();
+        app().page_changed(Page::Shelf);
     }
 
     /// Lets go of removed items for good.
@@ -244,6 +251,14 @@ impl Shelf {
 
 fn own_dir() -> PathBuf {
     data_dir().join("shelf")
+}
+
+/// The folders made for files that never came.
+fn remove_empty_folders() {
+    for entry in std::fs::read_dir(own_dir()).into_iter().flatten().flatten() {
+        // This fails for a folder with a file in it.
+        let _ = std::fs::remove_dir(entry.path());
+    }
 }
 
 /// A new folder for files that only the shelf has, so each keeps its own name.
@@ -454,7 +469,6 @@ pub struct ShelfPage {
     hover: Cell<Option<usize>>,
     /// Card and place of the last mouse press, until it turns into a click or a drag.
     pressed: Cell<Option<(usize, NSPoint)>>,
-    menu: RefCell<Option<Menu>>,
 }
 
 struct PageHandler(Weak<ShelfPage>);
@@ -549,7 +563,7 @@ impl Handler for CardsHandler {
 
     fn drag_ended(&self, _view: &Canvas, _accepted: bool) {
         // Whoever took the file may have moved it.
-        app().shelf_changed();
+        app().page_changed(Page::Shelf);
         if let Some(notch) = self.0.upgrade().and_then(|page| page.notch.upgrade()) {
             notch.recheck_hover();
         }
@@ -580,19 +594,10 @@ fn fit(size: NSSize, r: NSRect) -> NSRect {
 impl ShelfPage {
     pub fn new(mtm: MainThreadMarker, notch: &Rc<Notch>) -> Rc<ShelfPage> {
         let view = Canvas::new(mtm, rect(0.0, notch.geom.strip_h(), OPEN_W, BODY_H));
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            rect(0.0, HEADER_H + 4.0, OPEN_W, CARD_H + 4.0),
-        );
-        scroll.setDrawsBackground(false);
-        scroll.setBorderType(NSBorderType::NoBorder);
-        scroll.setHasHorizontalScroller(false);
-        scroll.setHasVerticalScroller(false);
-        scroll.setHorizontalScrollElasticity(NSScrollElasticity::Allowed);
-        scroll.setVerticalScrollElasticity(NSScrollElasticity::None);
         let cards = Canvas::new(mtm, rect(0.0, 0.0, OPEN_W, CARD_H + 4.0));
         cards.track_mouse();
-        scroll.setDocumentView(Some(&cards));
+        let frame = rect(0.0, HEADER_H + 4.0, OPEN_W, CARD_H + 4.0);
+        let scroll = scroll_view(mtm, frame, &cards, true);
         view.addSubview(&scroll);
         view.setHidden(true);
 
@@ -607,7 +612,6 @@ impl ShelfPage {
             selected: RefCell::new(HashSet::new()),
             hover: Cell::new(None),
             pressed: Cell::new(None),
-            menu: RefCell::new(None),
         });
         page.view
             .set_handler(Rc::new(PageHandler(Rc::downgrade(&page))));
@@ -734,7 +738,7 @@ impl ShelfPage {
             }
             Button::Undo => {
                 app().store.shelf_restore_removed();
-                app().shelf_changed();
+                app().page_changed(Page::Shelf);
             }
         }
     }
@@ -831,11 +835,9 @@ impl ShelfPage {
             "Remove from Shelf",
             bind(|_, item| app().shelf.remove(&[item.id])),
         );
-        match self.notch.upgrade() {
-            Some(notch) => notch.track_menu(|| menu.popup(ev, view)),
-            None => menu.popup(ev, view),
+        if let Some(notch) = self.notch.upgrade() {
+            notch.show_menu(menu, |menu| menu.popup(ev, view));
         }
-        *self.menu.borrow_mut() = Some(menu);
     }
 
     /// The header buttons from left to right, set against the right edge.

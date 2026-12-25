@@ -195,18 +195,19 @@ impl Cache {
                 .map_or(String::new(), |e| e.to_string_lossy().to_lowercase())
         };
         let mut icons = self.file_icons.borrow_mut();
-        if icons.len() > 64 {
-            icons.clear();
+        if let Some(known) = icons.get(&key) {
+            return known.clone();
         }
-        icons
-            .entry(key)
-            .or_insert_with(|| {
-                shrink(
-                    &NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path)),
-                    40.0,
-                )
-            })
-            .clone()
+        let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path));
+        let icon = shrink(&icon, 40.0);
+        // A file that is gone gives a blank page, which is wrong for the others of its kind.
+        if p.exists() {
+            if icons.len() > 64 {
+                icons.clear();
+            }
+            icons.insert(key, icon.clone());
+        }
+        icon
     }
 
     /// Thumbnail of an image item, loaded from disk on first use.

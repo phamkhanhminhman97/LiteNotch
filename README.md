@@ -18,7 +18,7 @@ git clone https://github.com/phamkhanhminhman97/LiteNotch.git && sh LiteNotch/sc
 
 Script build app, chép vào thư mục Applications rồi mở lên. Lần build đầu mất khoảng 40 giây trên M1 Pro, chưa tính thời gian tải thư viện.
 
-Máy cần có macOS 15.4 trở lên, Command Line Tools (`xcode-select --install`) và Rust (`brew install rust`). Thiếu công cụ nào thì script dừng và in lệnh cài. App mới được chạy thử trên MacBook Pro M1 Pro với macOS 27.3.
+Máy cần có macOS 15.4 trở lên, Command Line Tools (`xcode-select --install`) và Rust 1.89 trở lên (`brew install rust`). Thiếu công cụ nào thì script dừng và in lệnh cài. App mới được chạy thử trên MacBook Pro M1 Pro với macOS 27.3.
 
 **Bật dán khi bấm.** Bấm biểu tượng LiteNotch trên thanh menu, mở **Settings…** › **Clipboard**, bật **Paste on click**, rồi bật LiteNotch trong System Settings › Privacy & Security › Accessibility. Nếu bỏ qua bước này, chọn một thẻ chỉ chép nội dung và bạn tự nhấn ⌘V.
 
@@ -40,7 +40,7 @@ Thay đổi của từng phiên bản nằm ở [CHANGELOG.md](CHANGELOG.md).
 |---|---|
 | Mở panel | Dừng chuột trên notch, bấm vào notch, hoặc nhấn ⌘⇧V |
 | Đổi trang | Sáu nút ở góc trái panel cho clipboard, khay file, phiên AI, nhạc, hẹn giờ và thông số máy. Rê chuột lên nút để xem tên |
-| Giữ panel mở | Bấm nút ghim ở góc phải. Bấm lại, nhấn Esc hoặc ⌘⇧V trong panel để thôi |
+| Giữ panel mở | Bấm nút ghim ở góc phải. Panel vẫn mở sau khi khoá máy. Bấm lại, nhấn Esc hoặc ⌘⇧V trong panel để thôi |
 | Dán một mục | Bấm vào thẻ, hoặc chọn bằng phím mũi tên rồi nhấn Return |
 | Tìm | Nhấn ⌘⇧V rồi gõ, có dấu hay không dấu đều được |
 | Lọc | Bấm hàng nút phía trên, hoặc gõ `@link`, `@image`, `@chrome` |
@@ -97,11 +97,11 @@ Khay file chỉ nhớ đường dẫn, file gốc vẫn ở chỗ cũ. Riêng �
 
 Đo trong 60 giây lúc notch đóng, trên cùng một máy và trong cùng một ngày.
 
-| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.4.1 |
+| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.4.2 |
 |---|---|---|---|
-| CPU | 3,71% một lõi | 0,53% một lõi | 0,09% và 0,14% một lõi, hai lượt đo |
-| Bộ nhớ | 93,2 MB | 103,9 MB | 17,9 MB khi vừa mở app, bản 0.4.0 lên 54 MB sau 44 phút dùng |
+| CPU | 3,71% một lõi | 0,53% một lõi | 0,09% một lõi |
+| Bộ nhớ | 93,2 MB | 103,9 MB | 17,4 MB khi vừa mở app, bản 0.4.0 lên 54 MB sau 44 phút dùng |
 
-Hai app kia được đo một lượt, và ba app không được đo cùng lúc với cùng khối lượng việc. Trang thông số máy tốn khoảng 1,3% một lõi trong lúc đang mở. Mở cửa sổ Settings lần đầu làm bộ nhớ tăng thêm khoảng 17 MB và app giữ phần đó tới khi mở lại. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
+Đây là kết quả của một lượt đo cho mỗi app, và ba app không được đo cùng lúc với cùng khối lượng việc. Trang thông số máy tốn khoảng 1,3% một lõi trong lúc đang mở. Mở cửa sổ Settings lần đầu làm bộ nhớ tăng thêm khoảng 17 MB và app giữ phần đó tới khi mở lại. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
 
 Cách đo, cấu trúc mã, lệnh điều khiển và danh sách phần chưa kiểm nằm ở [docs/ky-thuat.md](docs/ky-thuat.md). LiteNotch học nhiều ý từ [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio), xem [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

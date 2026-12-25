@@ -15,7 +15,7 @@ use crate::classify::fmt_bytes;
 use crate::draw::{
     Rgba, Text, Weight, contains, draw_image, draw_symbol, fill_rrect, rect, stroke_arc,
 };
-use crate::notch::{BODY_H, Notch, OPEN_W};
+use crate::notch::{BODY_H, Notch, OPEN_W, Page};
 use crate::objc::{Canvas, Handler, after};
 use crate::stats::{AppUse, Pressure, Reading, Sampler};
 
@@ -84,7 +84,7 @@ impl System {
         if let Some(old) = self.timer.replace(Some(timer)) {
             old.invalidate();
         }
-        app().system_changed();
+        app().page_changed(Page::System);
     }
 }
 
@@ -186,7 +186,7 @@ impl Handler for SystemHandler {
         for (column, by_memory) in [(CPU_COLUMN, false), (MEMORY_COLUMN, true)] {
             if contains(column, p) {
                 app().system.by_memory.set(by_memory);
-                app().system_changed();
+                app().page_changed(Page::System);
             }
         }
     }

@@ -11,11 +11,11 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSDragOperation, NSDraggingContext, NSDraggingInfo,
+    NSBackingStoreType, NSBorderType, NSColor, NSDragOperation, NSDraggingContext, NSDraggingInfo,
     NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
     NSFocusRingType, NSFont, NSImage, NSPanel, NSPasteboardWriting, NSResponder, NSScreen,
-    NSTextField, NSTextView, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowStyleMask,
+    NSScrollElasticity, NSScrollView, NSTextField, NSTextView, NSTrackingArea,
+    NSTrackingAreaOptions, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSDateFormatter, NSDistributedNotificationCenter, NSNotification,
@@ -497,6 +497,28 @@ pub fn local_time(unix: f64, format: &str) -> String {
     formatter.setDateFormat(Some(&ns(format)));
     let date = NSDate::dateWithTimeIntervalSince1970(unix);
     formatter.stringFromDate(&date).to_string()
+}
+
+/// Scrolls a view that is larger than the frame in one direction, without showing scroll bars.
+pub fn scroll_view(
+    mtm: MainThreadMarker,
+    frame: NSRect,
+    content: &NSView,
+    sideways: bool,
+) -> Retained<NSScrollView> {
+    let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
+    scroll.setDrawsBackground(false);
+    scroll.setBorderType(NSBorderType::NoBorder);
+    scroll.setHasHorizontalScroller(false);
+    scroll.setHasVerticalScroller(false);
+    if sideways {
+        scroll.setHorizontalScrollElasticity(NSScrollElasticity::Allowed);
+        scroll.setVerticalScrollElasticity(NSScrollElasticity::None);
+    } else {
+        scroll.setHorizontalScrollElasticity(NSScrollElasticity::None);
+    }
+    scroll.setDocumentView(Some(content));
+    scroll
 }
 
 /// A one-line text field without a frame, drawn over whatever background the page paints.

@@ -6,9 +6,7 @@ use std::rc::{Rc, Weak};
 use objc2::rc::Retained;
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
-use objc2_app_kit::{
-    NSBorderType, NSEvent, NSScrollElasticity, NSScrollView, NSSound, NSTextField,
-};
+use objc2_app_kit::{NSEvent, NSSound, NSTextField};
 use objc2_foundation::{NSCalendar, NSDate, NSPoint, NSRect, NSSize, NSTimer};
 
 use crate::activity::{Activity, GREEN, STALE_SECONDS, Standing};
@@ -20,7 +18,7 @@ use crate::draw::{
 };
 use crate::menu::Menu;
 use crate::notch::{BODY_H, Notch, OPEN_W, Page};
-use crate::objc::{Canvas, Handler, Target, after, local_time, ns, text_field};
+use crate::objc::{Canvas, Handler, Target, after, local_time, ns, scroll_view, text_field};
 use crate::settings::{self, Flag, Number};
 use crate::store::Task;
 
@@ -131,7 +129,7 @@ impl Clock {
         match self.run {
             Run::Idle { .. } => self.length(),
             Run::Running { ends_at } => (ends_at - now).clamp(0.0, self.length()),
-            Run::Paused { left } => left,
+            Run::Paused { left } => left.min(self.length()),
         }
     }
 
@@ -317,6 +315,7 @@ impl Focus {
     /// Takes over the lengths from the settings.
     pub fn plan_changed(&self) {
         self.change(|clock| clock.plan = Plan::load());
+        app().settings_window.refresh();
     }
 
     /// Tells whether a page with the full clock is on screen, which then counts every second.
@@ -446,7 +445,6 @@ pub struct FocusPage {
     settle: RefCell<Option<Retained<NSTimer>>>,
     hover: Cell<Option<usize>>,
     pressed: Cell<Option<usize>>,
-    menu: RefCell<Option<Menu>>,
 }
 
 struct PageHandler(Weak<FocusPage>);
@@ -464,7 +462,7 @@ impl Handler for PageHandler {
         let can_undo = self.0.upgrade().is_some_and(|page| page.can_undo.get());
         if can_undo && contains(rect(UNDO.0, UNDO.1, UNDO.2, UNDO.3), p) {
             app().store.restore_tasks();
-            app().tasks_changed();
+            app().page_changed(Page::Focus);
             return;
         }
         let focus = &app().focus;
@@ -511,7 +509,7 @@ impl Handler for RowsHandler {
         }
         if contains(delete_rect(index), p) {
             app().store.remove_task(task.id, now());
-            app().tasks_changed();
+            app().page_changed(Page::Focus);
         } else {
             app().store.set_task_done(task.id, (!task.done).then(now));
             page.tasks.borrow_mut()[index].done = !task.done;
@@ -580,18 +578,9 @@ impl FocusPage {
             FIELD.2 - 28.0 - UNDO.2 - 8.0,
             FIELD.3 - 11.0,
         ));
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            rect(LIST_X, LIST_Y, LIST_W, LIST_H),
-        );
-        scroll.setDrawsBackground(false);
-        scroll.setBorderType(NSBorderType::NoBorder);
-        scroll.setHasVerticalScroller(false);
-        scroll.setHasHorizontalScroller(false);
-        scroll.setHorizontalScrollElasticity(NSScrollElasticity::None);
         let rows = Canvas::new(mtm, rect(0.0, 0.0, LIST_W, LIST_H));
         rows.track_mouse();
-        scroll.setDocumentView(Some(&rows));
+        let scroll = scroll_view(mtm, rect(LIST_X, LIST_Y, LIST_W, LIST_H), &rows, false);
         view.addSubview(&field);
         view.addSubview(&scroll);
         view.setHidden(true);
@@ -607,7 +596,6 @@ impl FocusPage {
             settle: RefCell::new(None),
             hover: Cell::new(None),
             pressed: Cell::new(None),
-            menu: RefCell::new(None),
         });
         page.view
             .set_handler(Rc::new(PageHandler(Rc::downgrade(&page))));
@@ -640,7 +628,7 @@ impl FocusPage {
 
     /// Reads the tasks again after a while, once however often this is called until then.
     fn reload_in(&self, seconds: f64) {
-        let timer = after(seconds, || app().tasks_changed());
+        let timer = after(seconds, || app().page_changed(Page::Focus));
         if let Some(old) = self.settle.borrow_mut().replace(timer) {
             old.invalidate();
         }
@@ -655,7 +643,7 @@ impl FocusPage {
         if selector == sel!(insertNewline:) {
             if app().store.add_task(&text, now()) {
                 self.field.setStringValue(&ns(""));
-                app().tasks_changed();
+                app().page_changed(Page::Focus);
             }
             true
         } else if selector == sel!(cancelOperation:) {
@@ -696,21 +684,19 @@ impl FocusPage {
             menu.item("Copy", move || crate::clipboard::copy_text(&text));
             menu.item("Delete", move || {
                 app().store.remove_task(id, now());
-                app().tasks_changed();
+                app().page_changed(Page::Focus);
             });
             menu.separator();
         }
         let done = self.tasks.borrow().iter().any(|task| task.done);
         menu.item("Clear Completed", || {
             app().store.remove_done_tasks(now());
-            app().tasks_changed();
+            app().page_changed(Page::Focus);
         })
         .setEnabled(done);
-        match self.notch.upgrade() {
-            Some(notch) => notch.track_menu(|| menu.popup(ev, view)),
-            None => menu.popup(ev, view),
+        if let Some(notch) = self.notch.upgrade() {
+            notch.show_menu(menu, |menu| menu.popup(ev, view));
         }
-        *self.menu.borrow_mut() = Some(menu);
     }
 
     fn draw_timer(&self) {

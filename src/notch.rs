@@ -337,6 +337,7 @@ pub struct Notch {
     /// Where the pointer was when the wait before opening began.
     dwell: Cell<Option<NSPoint>>,
     room: Cell<Room>,
+    /// The menu that was shown last. What someone chose in it is only carried out afterwards.
     menu: RefCell<Option<Menu>>,
     menu_open: Cell<bool>,
     /// The drag over the window that was looked at last, and whether the shelf can keep it.
@@ -358,6 +359,9 @@ impl Handler for RootHandler {
     fn mouse_entered(&self, _view: &Canvas) {
         if let Some(n) = self.0.upgrade() {
             n.stop_pointer_check();
+            if n.is_open.get() {
+                app().presence.someone_is_here();
+            }
             n.hover(true);
         }
     }
@@ -1033,10 +1037,11 @@ impl Notch {
 
     /// Shows a menu and waits for it. The panel stays open under the menu, and afterwards
     /// it follows the pointer again if the menu took its keyboard focus.
-    pub fn track_menu(self: &Rc<Self>, show: impl FnOnce()) {
+    pub fn show_menu(self: &Rc<Self>, menu: Menu, show: impl FnOnce(&Menu)) {
         self.menu_open.set(true);
-        show();
+        show(&menu);
         self.menu_open.set(false);
+        *self.menu.borrow_mut() = Some(menu);
         self.recheck_hover();
     }
 
@@ -1219,6 +1224,12 @@ impl Notch {
             self.open.setNeedsDisplay(true);
             self.count_clips();
             pages.clip.refresh();
+        }
+    }
+
+    pub fn forget_copied(&self) {
+        if let Some(pages) = self.pages.get() {
+            pages.clip.forget_copied();
         }
     }
 
@@ -1549,8 +1560,7 @@ impl Notch {
                 // Any higher and macOS cuts the top of the menu off at the menu bar.
                 let x = self.button_rect(Button::More).origin.x;
                 let below = NSPoint::new(x, self.geom.strip_h() + 4.0);
-                self.track_menu(|| menu.popup_at(below, &self.open));
-                *self.menu.borrow_mut() = Some(menu);
+                self.show_menu(menu, |menu| menu.popup_at(below, &self.open));
             }
         }
     }

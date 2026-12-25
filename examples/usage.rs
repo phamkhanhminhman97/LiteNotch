@@ -65,19 +65,20 @@ fn main() {
             continue;
         };
         let cpu = ms(b[USER_TIME] + b[SYSTEM_TIME]) - ms(a[USER_TIME] + a[SYSTEM_TIME]);
-        let wakeups =
-            (b[IDLE_WAKEUPS] + b[INTERRUPT_WAKEUPS]) - (a[IDLE_WAKEUPS] + a[INTERRUPT_WAKEUPS]);
-        println!(
-            "pid {pid}: cpu {cpu:.1} ms in {seconds:.0} s = {:.3}% of one core, wakeups {:.1}/s, footprint {:.1} MB",
-            cpu / (seconds * 10.0),
-            wakeups as f64 / seconds,
-            b[FOOTPRINT] as f64 / 1_048_576.0
-        );
+        // The kernel counts a wakeup that also woke an idle processor in both, so they are not added.
+        let per_second = |field: usize| (b[field] - a[field]) as f64 / seconds;
         let used = [
             cpu / (seconds * 10.0),
-            wakeups as f64 / seconds,
+            per_second(INTERRUPT_WAKEUPS),
             b[FOOTPRINT] as f64 / 1_048_576.0,
         ];
+        println!(
+            "pid {pid}: cpu {cpu:.1} ms in {seconds:.0} s = {:.3}% of one core, wakeups {:.1}/s ({:.1}/s from idle), footprint {:.1} MB",
+            used[0],
+            used[1],
+            per_second(IDLE_WAKEUPS),
+            used[2]
+        );
         for (limit, (used, name)) in budget
             .into_iter()
             .flatten()

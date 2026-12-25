@@ -6,10 +6,8 @@ use std::rc::{Rc, Weak};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSBorderType, NSEvent, NSPasteboardWriting, NSScrollElasticity, NSScrollView, NSWorkspace,
-};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSURL};
+use objc2_app_kit::{NSEvent, NSPasteboardWriting, NSScrollView, NSWorkspace};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSTimer, NSURL};
 
 use crate::app::{app, now};
 use crate::classify::{
@@ -23,7 +21,7 @@ use crate::draw::{
 };
 use crate::menu::Menu;
 use crate::notch::{BODY_H, Notch, OPEN_W};
-use crate::objc::{Canvas, DragObject, Handler, ns};
+use crate::objc::{Canvas, DragObject, Handler, after, ns, scroll_view};
 use crate::settings::{self, Flag};
 use crate::shelf::DRAG_SLOP;
 use crate::store::{Counts, Item};
@@ -35,6 +33,8 @@ const PAD: f64 = 12.0;
 const CHIPS_H: f64 = 30.0;
 /// Cards shown at once. Older clips are reached through search and the filter chips.
 const MAX_CARDS: usize = 60;
+/// How long a card says that it was copied.
+const COPIED_SECONDS: f64 = 2.5;
 
 /// The two buttons shown while macOS does not let the app read the clipboard.
 const REQUEST_BUTTON: (f64, f64, f64, f64) = (OPEN_W / 2.0 - 158.0, 70.0, 150.0, 28.0);
@@ -76,7 +76,7 @@ pub struct ClipPage {
     pressed: Cell<Option<(usize, NSPoint)>>,
     /// Item that was just copied without pasting, to confirm it on its card.
     copied: Cell<Option<i64>>,
-    menu: RefCell<Option<Menu>>,
+    copied_timer: RefCell<Option<Retained<NSTimer>>>,
 }
 
 struct ChipsHandler(Weak<ClipPage>);
@@ -206,19 +206,10 @@ impl ClipPage {
     pub fn new(mtm: MainThreadMarker, notch: &Rc<Notch>) -> Rc<ClipPage> {
         let view = Canvas::new(mtm, rect(0.0, notch.geom.strip_h(), OPEN_W, BODY_H));
         let chips = Canvas::new(mtm, rect(0.0, 0.0, OPEN_W, CHIPS_H));
-        let scroll = NSScrollView::initWithFrame(
-            NSScrollView::alloc(mtm),
-            rect(0.0, CHIPS_H + 4.0, OPEN_W, CARD_H + 4.0),
-        );
-        scroll.setDrawsBackground(false);
-        scroll.setBorderType(NSBorderType::NoBorder);
-        scroll.setHasHorizontalScroller(false);
-        scroll.setHasVerticalScroller(false);
-        scroll.setHorizontalScrollElasticity(NSScrollElasticity::Allowed);
-        scroll.setVerticalScrollElasticity(NSScrollElasticity::None);
         let cards = Canvas::new(mtm, rect(0.0, 0.0, OPEN_W, CARD_H + 4.0));
         cards.track_mouse();
-        scroll.setDocumentView(Some(&cards));
+        let frame = rect(0.0, CHIPS_H + 4.0, OPEN_W, CARD_H + 4.0);
+        let scroll = scroll_view(mtm, frame, &cards, true);
         view.addSubview(&chips);
         view.addSubview(&scroll);
 
@@ -235,7 +226,7 @@ impl ClipPage {
             selected: Cell::new(None),
             pressed: Cell::new(None),
             copied: Cell::new(None),
-            menu: RefCell::new(None),
+            copied_timer: RefCell::new(None),
         });
         page.chips
             .set_handler(Rc::new(ChipsHandler(Rc::downgrade(&page))));
@@ -295,6 +286,12 @@ impl ClipPage {
         let max_x = self.cards.frame().size.width - OPEN_W;
         clip.scrollToPoint(NSPoint::new(x.clamp(0.0, max_x), 0.0));
         self.scroll.reflectScrolledClipView(&clip);
+    }
+
+    /// Takes the "Copied" mark off its card.
+    pub fn forget_copied(&self) {
+        self.copied.set(None);
+        self.cards.setNeedsDisplay(true);
     }
 
     /// Forgets the "Copied" mark, when the panel closes.
@@ -395,6 +392,15 @@ impl ClipPage {
             app().confirm_copy();
         } else {
             self.copied.set(Some(item.id));
+            let notch = self.notch.clone();
+            let timer = after(COPIED_SECONDS, move || {
+                if let Some(notch) = notch.upgrade() {
+                    notch.forget_copied();
+                }
+            });
+            if let Some(old) = self.copied_timer.borrow_mut().replace(timer) {
+                old.invalidate();
+            }
             self.reload();
         }
     }
@@ -505,11 +511,9 @@ impl ClipPage {
         }
         menu.separator();
         menu.item("Delete", bind(ClipPage::delete));
-        match self.notch.upgrade() {
-            Some(notch) => notch.track_menu(|| menu.popup(ev, view)),
-            None => menu.popup(ev, view),
+        if let Some(notch) = self.notch.upgrade() {
+            notch.show_menu(menu, |menu| menu.popup(ev, view));
         }
-        *self.menu.borrow_mut() = Some(menu);
     }
 
     fn chip_rects(&self) -> Vec<(Filter, String, NSRect)> {

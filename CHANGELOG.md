@@ -2,6 +2,19 @@
 
 Mỗi phiên bản ghi những gì người dùng thấy khác đi, và chi phí lúc để yên nếu nó đổi.
 
+## 0.4.2, 25/12/2026
+
+Bản này sửa các lỗi nhỏ còn lại sau lượt soát mã.
+
+- Panel đã ghim vẫn mở sau khi khoá máy hoặc tắt màn hình. Trong lúc đó nó không đọc gì.
+- Chữ "Copied" trên thẻ tự hết sau 2,5 giây. Trước đây nó ở lại tới khi panel đóng.
+- Đổi độ dài phiên tập trung trên panel thì Settings đang mở hiện đúng số mới, và chọn số nào thì lưu đúng số đó.
+- Tạm dừng một phiên rồi rút ngắn độ dài thì thời gian còn lại hiện đúng ngay, không đợi tới lúc bấm Resume.
+- Khi app khác không giao được file đã kéo vào khay, notch hiện "Not saved" và khay không để lại thư mục rỗng.
+- Một file đã xoá không còn làm các file cùng loại hiện icon giấy trắng.
+- App ít hỏi các thư mục phiên Codex cũ hơn, nên CPU lúc để yên không tăng dần theo số ngày dùng Codex. Đổi lại, một phiên cũ được mở lại có thể hiện trễ tới một phút.
+- Cần Rust 1.89 trở lên để build. Bản Rust cũ hơn nhận thông báo rõ ràng.
+
 ## 0.4.1, 25/12/2026
 
 Bản này chỉ sửa lỗi.

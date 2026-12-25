@@ -300,6 +300,12 @@ impl App {
         }
     }
 
+    /// Says that something could not be kept.
+    pub fn tell_not_saved(&self) {
+        let warning = Activity::new("exclamationmark.triangle.fill", ORANGE, "Not saved");
+        self.activities.alert(warning, 4.0);
+    }
+
     pub fn activity_changed(&self) {
         let notches = self.notch_list();
         let has_card = self
@@ -317,13 +323,15 @@ impl App {
         }
     }
 
-    /// Runs the timers of the pages that are open on any display, and stops the others.
+    /// Runs the timers of the pages that are open on any display, and stops the others. While nobody
+    /// is at the Mac they all rest.
     pub fn sync_visible_pages(&self) {
         if is_sample() {
             return;
         }
         let notches = self.notch_list();
-        let shown = |page: Page| notches.iter().any(|n| n.shows(page));
+        let away = self.is_away();
+        let shown = |page: Page| !away && notches.iter().any(|n| n.shows(page));
         self.media.set_visible(shown(Page::Media));
         self.agents.set_page_visible(shown(Page::Agents));
         self.focus.set_page_visible(shown(Page::Focus));
@@ -348,21 +356,10 @@ impl App {
         }
     }
 
-    pub fn tasks_changed(&self) {
+    /// What a page shows is out of date.
+    pub fn page_changed(&self, page: Page) {
         for notch in self.notch_list() {
-            notch.page_changed(Page::Focus);
-        }
-    }
-
-    pub fn system_changed(&self) {
-        for notch in self.notch_list() {
-            notch.page_changed(Page::System);
-        }
-    }
-
-    pub fn shelf_changed(&self) {
-        for notch in self.notch_list() {
-            notch.page_changed(Page::Shelf);
+            notch.page_changed(page);
         }
     }
 
@@ -388,9 +385,11 @@ impl App {
     pub fn presence_changed(&self) {
         if self.is_away() {
             for notch in self.notch_list() {
-                notch.close();
+                // A pinned panel stays, and only gives the keyboard back.
+                notch.finish();
             }
         }
+        self.sync_visible_pages();
         self.clip.sync();
         self.agents.refresh();
         self.focus.refresh();
@@ -497,7 +496,7 @@ impl App {
             "shelf" if !rest.is_empty() => self.shelf.add(&[rest.to_string()]),
             "task" => {
                 if self.store.add_task(rest, now()) {
-                    self.tasks_changed();
+                    self.page_changed(Page::Focus);
                 }
             }
             "focus" => match rest {

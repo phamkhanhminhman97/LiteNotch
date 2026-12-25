@@ -40,6 +40,12 @@ Mở rồi đóng Settings 12 lần liên tiếp thì bộ nhớ dừng ở 32,8
 | Bản thử của `weigh.sh` | 0,086% | 2,0 | 17,1 MB | 60 giây |
 | Bản 0.4.0 sau 44 phút dùng thật, để so | chưa đo | chưa đo | 54 MB | một lần đọc |
 
+| Trạng thái của LiteNotch 0.4.2 | CPU, phần trăm một lõi | Số lần đánh thức mỗi giây | Bộ nhớ | Thời gian đo |
+|---|---|---|---|---|
+| Bản đã cài, notch đóng, vừa khởi động | 0,093% | 2,1 | 17,4 MB | 60 giây |
+| Bản thử của `weigh.sh` | 0,081% | 2,0 | 17,3 MB | 60 giây |
+| Cùng bản đó, sau khi vẽ đủ sáu trang | chưa đo | chưa đo | 24,8 MB | một lần đọc |
+
 | So với app khác, notch đóng, 60 giây | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.1.0 | LiteNotch 0.2.0 |
 |---|---|---|---|---|
 | CPU | 3,71% | 0,525% | 0,125% | 0,117% |
@@ -47,11 +53,13 @@ Mở rồi đóng Settings 12 lần liên tiếp thì bộ nhớ dừng ở 32,8
 | Bộ nhớ (physical footprint) | 93,2 MB | 103,9 MB | 17,4 MB | 14,1 MB |
 | Dung lượng app | 75 MB | chưa đo | 1,5 MB | 1,6 MB |
 
-- Mỗi con số là một lượt đo. Phần CPU của LiteNotch chủ yếu là việc đọc file phiên Codex mỗi 4 giây, nên nó đổi theo lượng chữ các phiên đang ghi. Mỗi lượt quét mất 1 tới 3 ms.
+- Mỗi con số là một lượt đo. Phần CPU của LiteNotch chủ yếu đến từ hai việc. App hỏi clipboard mỗi 0,5 giây, và mỗi 4 giây hỏi macOS xem file phiên nào đã đổi. Việc thứ hai tăng theo số file và thư mục phiên. Đọc và phân tích phần mới ghi chỉ tốn khoảng 0,002% một lõi. Mỗi lượt quét mất 1 tới 3 ms.
+- Các số thức mỗi giây tới bản 0.4.1 cộng hai bộ đếm của macOS, nên có thể đếm một lần hai lần. Từ bản 0.4.2 `usage.rs` chỉ lấy bộ đếm chung và in riêng phần đánh thức lúc máy nghỉ. Trên bản chạy yên hai cách lệch nhau 12 trên 3.014 lần.
+- Bộ nhớ tăng khi app được dùng, vì các trang, cửa sổ Settings và bộ đệm đồ hoạ của macOS nạp dần. App đã cài lên 52 MB sau 15 phút và 54 MB sau 44 phút dùng thật, không tìm thấy rò rỉ. Một bản chạy yên còn tăng khoảng 1 MB trong 16 phút chưa rõ lý do. Chép một ảnh TIFF 33 MB làm bản thử tăng từ 18 lên 51 MB, và app có thể giữ phần đó tới lần chép sau.
 - OneNotch và LiteNotch 0.1.0 được đo khi có 3 phiên Codex đang chạy. OneNotch chạy hoạt ảnh liên tục cho chỉ báo phiên AI, và phần lớn chênh lệch CPU đến từ đó.
 - Oyenza Studio được đo cùng lúc với LiteNotch 0.2.0. Lúc đó nó đã chạy hơn một giờ và đã mở nhiều trang, nên phần bộ nhớ không so ngang được với một app vừa khởi động.
 
-Đo app đang chạy bằng lệnh đầu. Lệnh thứ hai build một bản mới, chạy nó cạnh app thật trong hơn một phút rồi so với trần trong `weight-budget.toml`. Vượt trần thì lệnh báo lỗi.
+Đo app đang chạy bằng lệnh đầu. Lệnh thứ hai build một bản mới, chạy nó cạnh app thật trong hơn một phút, vẽ một lượt đủ sáu trang để đo bộ nhớ lần nữa, rồi so với trần trong `weight-budget.toml`. Vượt trần thì lệnh báo lỗi.
 
 ```sh
 cargo run --release --example usage -- 60 $(pgrep -f 'LiteNotch.app/Contents/MacOS')
@@ -175,7 +183,7 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 - Đa số app lưu bằng cách đặt một file mới vào chỗ file cũ. Bookmark khi đó vẫn chỉ file cũ, và macOS báo nó lỗi thời. Khay tạo lại bookmark mỗi khi thấy vậy.
 - OpenCodex xoá cửa sổ 5 giờ khỏi file đệm đúng lúc cửa sổ đó hết hạn. App tự nhớ giờ đặt lại để báo tài khoản dùng lại được.
 - Phím ⌘A, ⌘C, ⌘V trong ô chữ đi qua menu chính, và menu chính không xử lý chúng khi app khác đang ở trước. Panel tự chuyển các phím này cho ô chữ.
-- Làm ảnh thu nhỏ cho một ảnh chụp toàn màn hình (4112 × 2658) mất 82 ms trên luồng chính, ảnh TIFF cùng cỡ mất khoảng 0,2 giây. Việc này chỉ xảy ra một lần lúc chép nên được để nguyên.
+- Làm ảnh thu nhỏ cho một ảnh chụp toàn màn hình (4112 × 2658) mất 82 ms trên luồng chính, ảnh TIFF cùng cỡ mất khoảng 0,3 giây. Việc này chỉ xảy ra một lần lúc chép nên được để nguyên.
 - Core Audio báo mỗi lần âm lượng, danh sách thiết bị hoặc loa đang dùng thay đổi, nên app không phải hỏi lại theo chu kỳ. Khi nối tai nghe, danh sách có thể đổi vài lần liên tiếp, vì vậy app chờ 0,5 giây rồi mới so. Thiết bị Bluetooth không khai báo loại thì được coi là tai nghe, nên một loa Bluetooth như vậy sẽ hiện icon tai nghe.
 - macOS không có hàm công khai để biết độ sáng thay đổi. App nạp framework riêng tư DisplayServices lúc chạy. Nếu một bản macOS sau này bỏ framework đó thì chỉ báo độ sáng im lặng, các phần khác không bị ảnh hưởng.
 - Khi macOS tự chỉnh độ sáng theo ánh sáng phòng, app chỉ báo thay đổi từ 5% trở lên trong 0,3 giây, vì một lần bấm phím đổi 6,25%.
@@ -221,7 +229,7 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | File | Vai trò |
 |---|---|
 | `scripts/install.sh` | Build, đóng gói vào `/Applications` rồi mở app |
-| `scripts/bundle.sh [đường dẫn]` | Build và đóng gói, mặc định ra `dist/LiteNotch.app` |
+| `scripts/bundle.sh [đường dẫn]` | Build và đóng gói, mặc định ra `dist/LiteNotch.app`. Số phiên bản lấy từ `Cargo.toml` |
 | `scripts/dev/icon.swift` | Vẽ icon app, ghi ra `packaging/AppIcon.icns` và `docs/icon.png` |
 | `scripts/dev/screens.sh <thư mục> [thư mục cũ]` | Xuất ảnh mọi trang, thông báo và trang Settings. Có thư mục cũ thì in tên những ảnh đã đổi. `--docs` làm mới ảnh trong `docs/` |
 | `scripts/dev/weigh.sh` | Đo một bản build mới và so với `weight-budget.toml` |
@@ -233,8 +241,8 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 ## Kiểm tra trước khi báo xong
 
 ```sh
-cargo test --workspace                      # 110 test
-cargo run --features dev -- check           # 59 bước, khoảng 35 giây
+cargo test --workspace                      # 113 test
+cargo run --features dev -- check           # 69 bước, khoảng 45 giây
 cargo clippy --workspace --all-targets --all-features
 cargo fmt --all --check
 sh scripts/dev/weigh.sh
@@ -246,7 +254,7 @@ Thư mục build nằm ngoài workspace, ở `~/Library/Caches/lite-notch/target
 
 ## Đã kiểm và chưa kiểm
 
-Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng từ âm lượng trở đi trên bản 0.3.0, bốn dòng tiếp theo trên bản 0.4.0, dòng cuối trên bản 0.4.1, cùng ngày 25/12/2026.
+Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng từ âm lượng trở đi trên bản 0.3.0, bốn dòng tiếp theo trên bản 0.4.0, dòng kế cuối trên bản 0.4.1, dòng cuối trên bản 0.4.2, cùng ngày 25/12/2026.
 
 | Phần | Cách kiểm | Kết quả |
 |---|---|---|
@@ -281,6 +289,7 @@ Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file t
 | Bàn phím khi panel đã ghim | Cửa sổ thật nhận bàn phím rồi trả lại | Panel ở lại, bàn phím về app đang dùng, ⌘⇧V lấy lại được |
 | Nút Open của thông báo AI | Bản đóng gói gọi trong lúc Calculator đứng trước | Codex ra trước |
 | Tám lỗi sửa ở bản 0.4.1 | Bảy lỗi được tái hiện bằng `check`, một test tự động và hai bản thử chạy song song, rồi chạy lại sau khi sửa. Điểm thứ tám là chính lệnh `check` | Trước khi sửa 10 bước hỏng, sau khi sửa không còn |
+| Các lỗi nhỏ sửa ở bản 0.4.2 | Ba test tự động và bảy bước mới của `check`, chạy trước và sau khi sửa | Trước khi sửa đều hỏng, sau khi sửa đều qua |
 
 Chưa kiểm được.
 
@@ -293,13 +302,14 @@ Chưa kiểm được.
 - Độ sáng khi macOS tự chỉnh theo ánh sáng phòng. Máy này đang tắt tính năng đó. Cũng chưa biết chỉ báo có hiện khi màn hình tự mờ lúc để yên hay không.
 - Độ sáng của màn hình ngoài. Màn hình HDMI đang cắm không cho macOS đổi độ sáng nên app bỏ qua nó.
 - Dán vào một app thật. Bản đóng gói chưa có quyền Accessibility.
-- Khoá máy, tắt màn hình, chuyển người dùng và bật Low Power Mode thật. Phần nghỉ mới được thử bằng `ctl rest`, còn việc macOS gửi thông báo thì chưa thấy tận mắt.
+- Tắt màn hình, chuyển người dùng và bật Low Power Mode thật. Khoá máy thật thì đã đo ở bản 0.4.0, app nghỉ với 0,002% một lõi và 0,3 lần thức mỗi giây.
 - Trả bàn phím khi nhấn Esc, và giữa hai màn hình, trên cửa sổ thật. Khung thử chỉ mô phỏng cách AppKit chọn cửa sổ nhận phím.
 - Hai app chia đôi một màn hình ngoài ở chế độ toàn màn hình, và cửa sổ phóng to khi thanh menu tự ẩn. Theo mã hiện tại, notch có thể vẫn hiện ở trường hợp đầu và ẩn nhầm ở trường hợp sau.
 - Kéo ảnh từ Safari, Photos, Mail và ảnh chụp màn hình nổi ở góc. Mới thử bằng một app mẫu phát ra cùng kiểu dữ liệu.
 - Gửi AirDrop tới một máy khác.
 - Báo hạn mức chạm 80%, dùng hết và được đặt lại. Luật báo có test tự động, chưa gặp lần nào ngoài đời.
 - Hạn mức đọc từ file phiên Codex. Trên máy này Codex đi qua OpenCodex nên trường đó rỗng. Bộ đọc được thử bằng một dòng log thật của ngày 07/11/2026.
+- Một app thật huỷ giữa chừng khi giao file đã kéo vào khay. `check` chỉ thử phần app xử lý sau khi nhận lỗi.
 - Tiếng chuông hết giờ. Trong lúc thử chuông được tắt.
 - File trong khay nằm trên ổ mạng bị ngắt. Việc tìm file đã chuyển sang luồng phụ, còn icon của file thì vẫn lấy trên luồng chính.
 - Cắm và rút sạc thật, pin yếu thật. Sau một lần rút sạc, dòng `battery` của `ctl status` phải ghi số lần báo lớn hơn 0.

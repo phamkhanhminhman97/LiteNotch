@@ -8,11 +8,18 @@ use std::time::{Duration, SystemTime};
 /// within the same timestamp tick would leave the directory mtime as it was.
 const RACY: Duration = Duration::from_secs(2);
 
+/// A directory that has not changed for this long and holds nothing to visit is looked at once per
+/// REST. There is one for each day that Codex was used, and asking for all of them adds up.
+const OLD: Duration = Duration::from_secs(3600);
+const REST: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub(crate) struct Tree {
     mtime: Option<SystemTime>,
     files: Vec<PathBuf>,
     dirs: Vec<(PathBuf, Tree)>,
+    /// When an old directory without anything to visit was last looked at.
+    rests_since: Option<SystemTime>,
 }
 
 impl Tree {
@@ -21,15 +28,27 @@ impl Tree {
     /// A directory's mtime changes when entries are added or removed, not when a file in it is
     /// appended to, so an unchanged mtime means the cached listing still holds.
     pub fn visit(&mut self, dir: &Path, depth: u8, now: SystemTime, visit: &mut impl FnMut(&Path)) {
+        let since = |time: SystemTime| now.duration_since(time).ok();
+        if self
+            .rests_since
+            .and_then(since)
+            .is_some_and(|age| age < REST)
+        {
+            return;
+        }
         let Ok(mtime) = fs::metadata(dir).and_then(|meta| meta.modified()) else {
             *self = Self::default();
             return;
         };
         if self.mtime != Some(mtime) {
             self.list(dir, depth);
-            let settled = now.duration_since(mtime).is_ok_and(|age| age > RACY);
+            let settled = since(mtime).is_some_and(|age| age > RACY);
             self.mtime = settled.then_some(mtime);
         }
+        let rests = self.files.is_empty()
+            && self.dirs.is_empty()
+            && since(mtime).is_some_and(|age| age > OLD);
+        self.rests_since = rests.then_some(now);
         for file in &self.files {
             visit(file);
         }

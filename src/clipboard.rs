@@ -13,7 +13,6 @@ use objc2_foundation::{
     NSArray, NSData, NSDictionary, NSNumber, NSString, NSStringCompareOptions, NSTimer, NSURL,
 };
 
-use crate::activity::{Activity, ORANGE};
 use crate::app::{app, now};
 use crate::classify::{Kind, classify_text, content_hash, split_paths};
 use crate::desk;
@@ -112,10 +111,7 @@ impl Monitor {
         }
         match capture(&app().store, &pb) {
             Some(true) => app().clipboard_changed(),
-            Some(false) => app().activities.alert(
-                Activity::new("exclamationmark.triangle.fill", ORANGE, "Not saved"),
-                4.0,
-            ),
+            Some(false) => app().tell_not_saved(),
             None => {}
         }
     }
