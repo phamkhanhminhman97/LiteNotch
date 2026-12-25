@@ -10,17 +10,17 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
-    NSApplication, NSApplicationActivationOptions, NSBeep, NSButton, NSControl, NSControlSize,
-    NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSEventMask, NSImage, NSPopUpButton,
-    NSRunningApplication, NSSwitch, NSTabViewController, NSTabViewControllerTabStyle,
-    NSTabViewItem, NSViewController, NSWindow, NSWindowDidBecomeKeyNotification,
-    NSWindowDidResignKeyNotification, NSWindowStyleMask, NSWindowWillCloseNotification,
-    NSWorkspace,
+    NSApplication, NSBeep, NSButton, NSControl, NSControlSize, NSControlStateValueOff,
+    NSControlStateValueOn, NSEvent, NSEventMask, NSImage, NSPopUpButton, NSSwitch,
+    NSTabViewController, NSTabViewControllerTabStyle, NSTabViewItem, NSViewController, NSWindow,
+    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWindowStyleMask,
+    NSWindowWillCloseNotification, NSWorkspace,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSRect, NSURL};
 
 use crate::app::{app, data_dir, is_sample};
 use crate::clipboard;
+use crate::desk;
 use crate::draw::{Rgba, Text, Weight, draw_image, fill_rrect, rect};
 use crate::hotkey;
 use crate::menu::Menu;
@@ -590,8 +590,6 @@ struct Open {
     window: Retained<NSWindow>,
     pages: Vec<Page>,
     observers: Vec<Observer>,
-    /// The app that was in front before, which gets the keyboard back.
-    before: Option<Retained<NSRunningApplication>>,
     /// Holds the target of its item.
     _menu: Menu,
 }
@@ -607,18 +605,19 @@ pub struct SettingsWindow {
 impl SettingsWindow {
     pub fn show(&self) {
         let mtm = app().mtm;
-        let before = NSWorkspace::sharedWorkspace().frontmostApplication();
         let open = self.open.borrow().clone();
         let open = open.unwrap_or_else(|| {
-            let open = Rc::new(build(mtm, before));
+            let open = Rc::new(build(mtm));
             *self.open.borrow_mut() = Some(open.clone());
             open
         });
         self.refresh();
         // This app is otherwise never in front, and the window needs the keyboard.
-        #[allow(deprecated)]
-        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-        open.window.makeKeyAndOrderFront(None);
+        desk::come_to_front(mtm, Some(&open.window));
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.borrow().is_some() && !self.closing.get()
     }
 
     /// Shows the current settings if the window is open.
@@ -677,9 +676,7 @@ impl SettingsWindow {
             return;
         }
         NSApplication::sharedApplication(app().mtm).setMainMenu(None);
-        if let Some(before) = self.open.borrow().as_ref().and_then(|o| o.before.clone()) {
-            before.activateWithOptions(NSApplicationActivationOptions::empty());
-        }
+        app().presence.step_back();
         // The window is still at work here, so it goes a moment later.
         let _ = after(0.0, || {
             let window = &app().settings_window;
@@ -695,7 +692,7 @@ impl SettingsWindow {
     }
 }
 
-fn build(mtm: MainThreadMarker, before: Option<Retained<NSRunningApplication>>) -> Open {
+fn build(mtm: MainThreadMarker) -> Open {
     let tabs = NSTabViewController::new(mtm);
     tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
     let mut pages = Vec::new();
@@ -756,7 +753,6 @@ fn build(mtm: MainThreadMarker, before: Option<Retained<NSRunningApplication>>) 
         window,
         pages,
         observers,
-        before,
         _menu: main_menu(mtm),
     }
 }
@@ -781,8 +777,53 @@ fn main_menu(mtm: MainThreadMarker) -> Menu {
     bar
 }
 
+/// What "lite-notch check" does with the window. Rows go by their titles.
+#[cfg(feature = "dev")]
+impl SettingsWindow {
+    fn line<T>(&self, title: &str, f: impl FnOnce(&Line) -> T) -> T {
+        let open = self.open.borrow().clone().expect("an open window");
+        let rows = Section::ALL.into_iter().zip(&open.pages);
+        let mut lines = rows.flat_map(|(section, page)| {
+            let rows = section.layout().into_iter().flat_map(|group| group.rows);
+            rows.map(|(row, _)| row.title).zip(&page.lines)
+        });
+        let (_, line) = lines.find(|(name, _)| *name == title).expect("a row");
+        f(line)
+    }
+
+    pub fn press(&self, title: &str) {
+        self.line(title, |line| unsafe {
+            line.widget.control().performClick(None);
+        });
+    }
+
+    pub fn choose(&self, title: &str, item: &str) {
+        self.line(title, |line| {
+            if let Widget::Choice(view, _) = &line.widget {
+                view.selectItemWithTitle(&ns(item));
+                unsafe { view.sendAction_to(view.action(), view.target().as_deref()) };
+            }
+        });
+    }
+
+    pub fn title(&self, title: &str) -> String {
+        self.line(title, |line| match &line.widget {
+            Widget::Button(view) => view.title().to_string(),
+            Widget::Choice(view, _) => view
+                .titleOfSelectedItem()
+                .map_or(String::new(), |title| title.to_string()),
+            Widget::Switch(_) => String::new(),
+        })
+    }
+
+    pub fn close(&self) {
+        let open = self.open.borrow().clone().expect("an open window");
+        open.window.performClose(None);
+    }
+}
+
 /// Pictures of every page, for "lite-notch render".
-#[cfg(feature = "render")]
+#[cfg(feature = "dev")]
 pub fn render(mtm: MainThreadMarker, write: impl Fn(&str, &Canvas)) {
     for section in Section::ALL {
         let page = Page::new(mtm, section);

@@ -13,9 +13,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationOptions, NSBorderType, NSEvent, NSFilePromiseReceiver,
-    NSImage, NSPasteboard, NSScrollElasticity, NSScrollView, NSSharingService,
-    NSSharingServiceNameSendViaAirDrop, NSWorkspace,
+    NSBorderType, NSEvent, NSFilePromiseReceiver, NSImage, NSPasteboard, NSScrollElasticity,
+    NSScrollView, NSSharingService, NSSharingServiceNameSendViaAirDrop, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSError, NSFileManager, NSOperationQueue, NSPoint,
@@ -25,6 +24,7 @@ use objc2_foundation::{
 use crate::app::{app, data_dir, now};
 use crate::classify::fmt_bytes;
 use crate::clipboard::{self, TYPE_FILE_URL, TYPE_PNG, TYPE_TIFF};
+use crate::desk;
 use crate::draw::{
     Rgba, Text, Weight, contains, draw_image, draw_symbol, fill_circle, fill_rrect, intersects,
     rect, rounded, stroke_rrect,
@@ -138,7 +138,7 @@ impl Shelf {
         true
     }
 
-    fn received(&self, path: Option<String>) {
+    pub fn received(&self, path: Option<String>) {
         self.receiving.set(self.receiving.get().saturating_sub(1));
         self.add(path.as_slice());
     }
@@ -751,15 +751,9 @@ impl ShelfPage {
         {
             self.close_panel();
             // The AirDrop window belongs to this app, which is otherwise never in front.
-            let before = NSWorkspace::sharedWorkspace().frontmostApplication();
-            let delegate = Target::new(app().mtm, move || {
-                if let Some(before) = &before {
-                    before.activateWithOptions(NSApplicationActivationOptions::empty());
-                }
-            });
+            let delegate = Target::new(app().mtm, || app().presence.step_back());
             let _: () = unsafe { msg_send![&*service, setDelegate: &*delegate] };
-            #[allow(deprecated)]
-            NSApplication::sharedApplication(app().mtm).activateIgnoringOtherApps(true);
+            desk::come_to_front(app().mtm, None);
             unsafe { service.performWithItems(items) };
             // Neither the service nor its delegate lives on by itself.
             *app().shelf.airdrop.borrow_mut() = Some((service, delegate));

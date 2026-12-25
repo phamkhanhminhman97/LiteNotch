@@ -3,9 +3,12 @@ mod agents;
 mod app;
 mod brightness;
 mod card;
+#[cfg(feature = "dev")]
+mod check;
 mod classify;
 mod clip_page;
 mod clipboard;
+mod desk;
 mod draw;
 mod focus;
 mod hotkey;
@@ -16,7 +19,7 @@ mod notch;
 mod objc;
 mod power;
 mod presence;
-#[cfg(feature = "render")]
+#[cfg(feature = "dev")]
 mod sample;
 mod settings;
 mod settings_window;
@@ -35,20 +38,19 @@ use objc2_foundation::{NSDistributedNotificationCenter, NSString};
 
 /// Name of the notification that carries a command. A test instance has its own, so that it does
 /// not follow what is meant for the real app, or the other way around.
-fn control_notification() -> &'static str {
-    if settings::is_test() {
-        "local.minhman.litenotch.control.test"
-    } else {
-        "local.minhman.litenotch.control"
-    }
+fn control_notification() -> String {
+    let test = settings::test_domain().unwrap_or_default();
+    format!("local.minhman.litenotch.control{test}")
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("ctl") => send_control(&args[2..].join(" ")),
-        #[cfg(feature = "render")]
+        #[cfg(feature = "dev")]
         Some("render") => sample::render(args.get(2).map_or("screens", String::as_str)),
+        #[cfg(feature = "dev")]
+        Some("check") => check::run(),
         _ => run(),
     }
 }
@@ -76,7 +78,7 @@ fn run() {
         alert.runModal();
         std::process::exit(1);
     }
-    objc::on_distributed(mtm, control_notification(), |note| {
+    objc::on_distributed(mtm, &control_notification(), |note| {
         let command = note
             .object()
             .and_then(|o| o.downcast::<NSString>().ok())
@@ -114,7 +116,7 @@ fn send_control(command: &str) {
     let center = NSDistributedNotificationCenter::defaultCenter();
     unsafe {
         center.postNotificationName_object_userInfo_deliverImmediately(
-            &NSString::from_str(control_notification()),
+            &NSString::from_str(&control_notification()),
             Some(&NSString::from_str(command)),
             None,
             true,

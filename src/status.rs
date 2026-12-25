@@ -7,13 +7,13 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions,
-    NSCompositingOperation, NSGraphicsContext, NSImage, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength, NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSCompositingOperation, NSGraphicsContext,
+    NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{NSBundle, NSError, NSRect, NSSize};
 
 use crate::app::app;
+use crate::desk;
 use crate::draw::{Rgba, fill_rrect, rect};
 use crate::hotkey;
 use crate::menu::Menu;
@@ -34,7 +34,7 @@ impl StatusItem {
     pub fn new(mtm: MainThreadMarker) -> StatusItem {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let target = Target::new(mtm, || {
-            if let Some(status) = &app().status {
+            if let Some(status) = app().status.get() {
                 status.show_menu();
             }
         });
@@ -95,7 +95,7 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
     } else {
         "Open Clipboard".to_string()
     };
-    menu.item(&open, || app().hotkey_pressed());
+    menu.item(&open, || app().open_clipboard());
     let paused = settings::get(Flag::Paused);
     menu.toggle("Pause Clipboard Capture", paused, move || {
         settings_window::turn(Flag::Paused, !paused);
@@ -118,14 +118,9 @@ pub fn clear_history(mtm: MainThreadMarker) {
     ));
     alert.addButtonWithTitle(&ns("Clear"));
     alert.addButtonWithTitle(&ns("Cancel"));
-    let before = NSWorkspace::sharedWorkspace().frontmostApplication();
-    #[allow(deprecated)]
-    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    desk::come_to_front(mtm, None);
     let answer = alert.runModal();
-    // This app is otherwise never in front, so the keyboard goes back to where it was.
-    if let Some(before) = before {
-        before.activateWithOptions(NSApplicationActivationOptions::empty());
-    }
+    app().presence.step_back();
     if answer == NSAlertFirstButtonReturn {
         let store = &app().store;
         store.clear_unpinned();

@@ -16,6 +16,7 @@ use objc2_foundation::{
 use crate::activity::{Activity, ORANGE};
 use crate::app::{app, now};
 use crate::classify::{Kind, classify_text, content_hash, split_paths};
+use crate::desk;
 use crate::images;
 use crate::objc::{after, ns, timer};
 use crate::settings::{self, Flag};
@@ -80,8 +81,7 @@ impl Monitor {
             self.last_change.set(None);
         } else if self.last_change.get().is_none() {
             // What is on the pasteboard now was copied before the app was watching.
-            self.last_change
-                .set(Some(NSPasteboard::generalPasteboard().changeCount()));
+            self.last_change.set(Some(desk::pasteboard().changeCount()));
         }
         let interval = if paused || app().is_away() {
             0.0
@@ -100,14 +100,14 @@ impl Monitor {
     }
 
     fn tick(&self) {
-        let pb = NSPasteboard::generalPasteboard();
+        let pb = desk::pasteboard();
         let change = Some(pb.changeCount());
         if change == self.last_change.get() {
             return;
         }
         self.last_change.set(change);
         // In any other state macOS would show its paste prompt on every read.
-        if !access_allowed() {
+        if !desk::may_read_pasteboard() {
             return;
         }
         match capture(&app().store, &pb) {
@@ -126,11 +126,6 @@ impl Monitor {
             self.last_change.set(Some(pb.changeCount()));
         }
     }
-}
-
-/// True when the system lets this app read what other apps copy without asking each time.
-pub fn access_allowed() -> bool {
-    NSPasteboard::generalPasteboard().accessBehavior() == NSPasteboardAccessBehavior::AlwaysAllow
 }
 
 /// Reads the pasteboard once, which makes macOS show its prompt and list this app under
@@ -315,12 +310,12 @@ fn write_files(pb: &NSPasteboard, paths: &[impl AsRef<str>]) -> bool {
 
 /// Copies files that are not in the history yet. The monitor then records them like any copy.
 pub fn copy_files(paths: &[String]) {
-    write_files(&NSPasteboard::generalPasteboard(), paths);
+    write_files(&desk::pasteboard(), paths);
 }
 
 /// Copies text that is not in the history yet. The monitor then records it like any copy.
 pub fn copy_text(text: &str) {
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = desk::pasteboard();
     pb.clearContents();
     pb.setString_forType(&ns(text), unsafe { NSPasteboardTypeString });
 }
@@ -338,7 +333,7 @@ pub fn reveal(paths: &[impl AsRef<str>]) {
 /// Puts a stored item back on the pasteboard. Returns false when the item is gone.
 pub fn copy_item(id: i64, kind: Kind) -> bool {
     let store = &app().store;
-    let pb = NSPasteboard::generalPasteboard();
+    let pb = desk::pasteboard();
     let ok = match kind {
         Kind::Image => {
             match NSData::dataWithContentsOfFile(&ns(&store.image_path(id).to_string_lossy())) {

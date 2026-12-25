@@ -33,7 +33,7 @@ const MINUTE: f64 = 60.0;
 const HOUR: f64 = 3600.0;
 const GB: f64 = 1_073_741_824.0;
 /// The display of a 16-inch MacBook Pro.
-const GEOM: Geom = Geom {
+pub const GEOM: Geom = Geom {
     screen: NSRect::new(
         NSPoint::new(0.0, 0.0),
         objc2_foundation::NSSize::new(1728.0, 1117.0),
@@ -43,18 +43,25 @@ const GEOM: Geom = Geom {
     has_notch: true,
 };
 
-pub fn render(folder: &str) {
-    let mtm = MainThreadMarker::new().expect("must start on the main thread");
-    let out = std::path::absolute(folder).expect("a folder to write to");
-    let home = std::env::temp_dir().join(format!("lite-notch-render-{}", std::process::id()));
+/// Points this process at an empty folder, away from the real history, settings and agent sessions.
+/// Must run before anything else.
+pub fn sandbox(name: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!("lite-notch-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&home).expect("a folder for the made-up data");
-    std::fs::create_dir_all(&out).expect("a folder to write to");
     // SAFETY: no other thread runs yet.
     unsafe {
         std::env::set_var("LITENOTCH_DIR", &home);
         std::env::set_var("HOME", &home);
         std::env::set_var("TZ", "Asia/Ho_Chi_Minh");
     }
+    home
+}
+
+pub fn render(folder: &str) {
+    let mtm = MainThreadMarker::new().expect("must start on the main thread");
+    let out = std::path::absolute(folder).expect("a folder to write to");
+    std::fs::create_dir_all(&out).expect("a folder to write to");
+    let home = sandbox("render");
     app::use_sample_time(NOW);
     NSApplication::sharedApplication(mtm)
         .setActivationPolicy(NSApplicationActivationPolicy::Accessory);

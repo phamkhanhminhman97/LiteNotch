@@ -9,10 +9,10 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceScreensDidSleepNotification,
-    NSWorkspaceScreensDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
-    NSWorkspaceSessionDidResignActiveNotification,
+    NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
+    NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
 };
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
 use objc2_foundation::{
@@ -21,6 +21,7 @@ use objc2_foundation::{
 };
 
 use crate::app::app;
+use crate::desk;
 use crate::draw::rect;
 use crate::objc::{after, ns, on_distributed};
 
@@ -38,6 +39,8 @@ pub struct Presence {
     locked: Cell<bool>,
     /// Another user is at the Mac.
     switched: Cell<bool>,
+    /// Process of the app that was in front last, other than this one.
+    last_app: Cell<i32>,
 }
 
 impl Presence {
@@ -58,6 +61,22 @@ impl Presence {
         }
     }
 
+    /// An app came to the front.
+    pub fn came_to_front(&self, process: i32) {
+        if process != std::process::id() as i32 {
+            self.last_app.set(process);
+        }
+    }
+
+    /// A window of this app is done. The app is otherwise never in front, so the one used last gets
+    /// the keyboard back, unless someone already went to another app.
+    pub fn step_back(&self) {
+        let app = app();
+        if desk::is_in_front(app.mtm) && !app.settings_window.is_open() {
+            desk::bring_to_front(self.last_app.get());
+        }
+    }
+
     pub fn pretend_locked(&self) {
         self.set(&self.locked, true);
     }
@@ -72,35 +91,46 @@ impl Presence {
 }
 
 pub fn watch(mtm: MainThreadMarker) {
-    let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
+    let workspace = NSWorkspace::sharedWorkspace();
+    if let Some(front) = workspace.frontmostApplication() {
+        app().presence.came_to_front(front.processIdentifier());
+    }
+    let workspace = workspace.notificationCenter();
     // Every observation here lasts for the life of the process.
-    let on = |name: &NSString, f: fn()| {
-        let block = RcBlock::new(move |_: NonNull<NSNotification>| f());
+    let on = |name: &NSString, f: fn(&NSNotification)| {
+        let block = RcBlock::new(move |note: NonNull<NSNotification>| f(unsafe { note.as_ref() }));
         std::mem::forget(unsafe {
             workspace.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
         });
     };
     unsafe {
-        on(NSWorkspaceScreensDidSleepNotification, || {
+        on(NSWorkspaceScreensDidSleepNotification, |_| {
             let presence = &app().presence;
             presence.set(&presence.asleep, true);
         });
-        on(NSWorkspaceScreensDidWakeNotification, || {
+        on(NSWorkspaceScreensDidWakeNotification, |_| {
             let presence = &app().presence;
             presence.set(&presence.asleep, false);
         });
-        on(NSWorkspaceSessionDidResignActiveNotification, || {
+        on(NSWorkspaceSessionDidResignActiveNotification, |_| {
             let presence = &app().presence;
             presence.set(&presence.switched, true);
         });
-        on(NSWorkspaceSessionDidBecomeActiveNotification, || {
+        on(NSWorkspaceSessionDidBecomeActiveNotification, |_| {
             let presence = &app().presence;
             presence.set(&presence.switched, false);
         });
-        on(NSWorkspaceDidActivateApplicationNotification, || {
-            app().check_full_screen()
+        on(NSWorkspaceDidActivateApplicationNotification, |note| {
+            let front = note
+                .userInfo()
+                .and_then(|info| info.objectForKey(&**NSWorkspaceApplicationKey))
+                .and_then(|front| front.downcast::<NSRunningApplication>().ok());
+            if let Some(front) = front {
+                app().presence.came_to_front(front.processIdentifier());
+            }
+            app().check_full_screen();
         });
-        on(NSWorkspaceActiveSpaceDidChangeNotification, || {
+        on(NSWorkspaceActiveSpaceDidChangeNotification, |_| {
             app().check_full_screen();
             let _ = after(SETTLE_SECONDS, || app().check_full_screen());
         });

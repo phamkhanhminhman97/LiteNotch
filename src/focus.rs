@@ -878,6 +878,18 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_session_is_not_longer_than_the_plan() {
+        let mut clock = Clock::new(Plan { focus: 50, ..PLAN });
+        clock.toggle(0.0);
+        clock.toggle(1.0);
+        assert_eq!(clock.left(1.0), 2999.0);
+        clock.plan = PLAN;
+        assert_eq!(clock.left(1.0), 1500.0);
+        clock.toggle(1.0);
+        assert_eq!(clock.left(1.0), 1500.0);
+    }
+
+    #[test]
     fn a_round_ends_with_a_long_break() {
         let mut clock = Clock::new(PLAN);
         let mut now = 0.0;

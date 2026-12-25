@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSMutableDictionary, NSNumber, NSString, NSUserDefaults};
 
-use crate::app::is_sample;
+use crate::app::data_dir;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Flag {
@@ -156,6 +156,17 @@ pub fn is_test() -> bool {
     std::env::var_os("LITENOTCH_DIR").is_some()
 }
 
+/// Where a test instance keeps its settings, without the ".plist" that macOS adds.
+pub fn test_domain() -> Option<String> {
+    if !is_test() {
+        return None;
+    }
+    let dir = data_dir();
+    // One folder can be written in several ways, such as /tmp and /private/tmp.
+    let dir = dir.canonicalize().or_else(|_| std::path::absolute(&dir));
+    Some(dir.ok()?.join("settings").to_string_lossy().into_owned())
+}
+
 thread_local! {
     static DEFAULTS: OnceCell<Retained<NSUserDefaults>> = const { OnceCell::new() };
 }
@@ -163,17 +174,12 @@ thread_local! {
 fn defaults() -> Retained<NSUserDefaults> {
     DEFAULTS.with(|cell| {
         cell.get_or_init(|| {
-            // Nothing is ever written to the second one, so its pictures show the defaults.
-            let name = match (is_test(), is_sample()) {
-                (true, false) => Some("local.minhman.litenotch.test"),
-                (_, true) => Some("local.minhman.litenotch.render"),
-                _ => None,
-            };
-            name.and_then(|name| {
-                let name = NSString::from_str(name);
-                NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name))
-            })
-            .unwrap_or_else(NSUserDefaults::standardUserDefaults)
+            test_domain()
+                .and_then(|name| {
+                    let name = NSString::from_str(&name);
+                    NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name))
+                })
+                .unwrap_or_else(NSUserDefaults::standardUserDefaults)
         })
         .clone()
     })

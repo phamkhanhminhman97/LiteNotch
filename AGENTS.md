@@ -22,10 +22,13 @@ App phải nhẹ. Mỗi thay đổi giữ các điều sau.
 
 ```sh
 cargo test --workspace
+cargo run --features dev -- check
 cargo clippy --workspace --all-targets --all-features
 cargo fmt --all --check
 sh scripts/dev/weigh.sh
 ```
+
+Sửa cách panel mở, đóng, nhận bàn phím hay hiện thông báo thì thêm bước vào `src/check.rs`, và chạy nó trước khi sửa để thấy bước đó hỏng. Mã trong `src/` hỏi con trỏ, bàn phím, clipboard và app phía trước qua `src/desk.rs` để `check` thay được chúng.
 
 Sửa giao diện thì chạy thêm `sh scripts/dev/screens.sh <thư mục>` trước và sau khi sửa. Lần sau đưa thư mục trước làm tham số thứ hai để biết ảnh nào đổi, rồi xem các ảnh đó. Trang hay thông báo mới cần dữ liệu mẫu trong `src/sample.rs`.
 

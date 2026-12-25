@@ -16,6 +16,7 @@ use crate::classify::{
     Kind, fmt_bytes, link_host, looks_like_code, parse_color, parse_query, rel_time, split_paths,
 };
 use crate::clipboard;
+use crate::desk;
 use crate::draw::{
     Rgba, Text, Weight, clipped, contains, draw_image, draw_image_fill, draw_symbol, fill_gradient,
     fill_rrect, intersects, rect, stroke_rrect,
@@ -126,7 +127,7 @@ impl Handler for CardsHandler {
 
     fn mouse_up(&self, _view: &Canvas, p: NSPoint, _ev: &NSEvent) {
         if let Some(page) = self.0.upgrade() {
-            if !clipboard::access_allowed() {
+            if !desk::may_read_pasteboard() {
                 if contains(button_rect(REQUEST_BUTTON), p) {
                     clipboard::request_access();
                 } else if contains(button_rect(SETTINGS_BUTTON), p) {
@@ -261,7 +262,7 @@ impl ClipPage {
         }
         let store = &app().store;
         // Without access the page shows how to grant it, in place of the cards.
-        let items = if clipboard::access_allowed() {
+        let items = if desk::may_read_pasteboard() {
             store.list(&query, MAX_CARDS)
         } else {
             Vec::new()
@@ -271,6 +272,8 @@ impl ClipPage {
         *self.items.borrow_mut() = items;
         self.hover.set(None);
         self.selected.set(None);
+        // The card under a mouse button that is still down may be another one now.
+        self.pressed.set(None);
         self.cards.setFrameSize(NSSize::new(width, CARD_H + 4.0));
         let clip = self.scroll.contentView();
         clip.scrollToPoint(NSPoint::new(0.0, 0.0));
@@ -279,10 +282,30 @@ impl ClipPage {
         self.chips.setNeedsDisplay(true);
     }
 
+    /// Reads the list again after it changed by itself, and stays with the selected card and at the
+    /// place it was scrolled to.
+    pub fn refresh(&self) {
+        let selected = self.selected.get();
+        let id = selected.and_then(|i| self.items.borrow().get(i).map(|item| item.id));
+        let clip = self.scroll.contentView();
+        let x = clip.documentVisibleRect().origin.x;
+        self.reload();
+        let place = |id: i64| self.items.borrow().iter().position(|item| item.id == id);
+        self.selected.set(id.and_then(place));
+        let max_x = self.cards.frame().size.width - OPEN_W;
+        clip.scrollToPoint(NSPoint::new(x.clamp(0.0, max_x), 0.0));
+        self.scroll.reflectScrolledClipView(&clip);
+    }
+
     /// Forgets the "Copied" mark, when the panel closes.
     pub fn reset(&self) {
         self.copied.set(None);
         self.filter.set(Filter::All);
+    }
+
+    #[cfg(feature = "dev")]
+    pub fn shows_copied(&self) -> bool {
+        self.copied.get().is_some()
     }
 
     /// Lets go of the cards once the panel is hidden. A wide strip keeps a large drawing buffer.
@@ -378,7 +401,7 @@ impl ClipPage {
 
     fn toggle_pin(&self, item: &Item) {
         app().store.set_pinned(item.id, !item.pinned);
-        self.reload();
+        self.refresh();
     }
 
     fn open_link(&self, item: &Item) {
@@ -442,7 +465,7 @@ impl ClipPage {
         if item.kind == Kind::Image {
             store.sweep_files(now());
         }
-        self.reload();
+        self.refresh();
     }
 
     fn show_menu(self: &Rc<Self>, index: usize, view: &Canvas, ev: &NSEvent) {
@@ -529,7 +552,7 @@ impl ClipPage {
     }
 
     fn draw_cards(&self, dirty: NSRect) {
-        if !clipboard::access_allowed() {
+        if !desk::may_read_pasteboard() {
             self.draw_access_help();
             return;
         }

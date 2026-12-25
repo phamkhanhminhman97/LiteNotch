@@ -13,7 +13,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameDarkAqua, NSBezierPath, NSColor, NSDraggingInfo, NSEvent, NSScreen,
     NSTextField, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
+    NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGMutablePath, CGPath};
@@ -30,6 +30,7 @@ use crate::app::{app, is_sample};
 use crate::card::{Act, CARD_H};
 use crate::clip_page::ClipPage;
 use crate::clipboard;
+use crate::desk;
 use crate::draw::{Rgba, Text, Weight, contains, draw_symbol, fill_rrect, rect};
 use crate::focus::FocusPage;
 use crate::images;
@@ -227,7 +228,7 @@ impl Geom {
 }
 
 fn is_pointer_over(frame: NSRect) -> bool {
-    contains(frame, NSEvent::mouseLocation())
+    contains(frame, desk::pointer())
 }
 
 /// Outline of the shape in stage layer coordinates (origin bottom left). The body hangs from the
@@ -328,8 +329,6 @@ pub struct Notch {
     pages: OnceCell<Pages>,
     observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     is_open: Cell<bool>,
-    /// Opened from the keyboard or holding focus. A sticky panel ignores the pointer leaving.
-    sticky: Cell<bool>,
     /// Stays open until it is closed by hand, whatever the pointer and the keyboard do.
     pinned: Cell<bool>,
     page: Cell<Page>,
@@ -526,7 +525,6 @@ impl Notch {
             pages: OnceCell::new(),
             observers: RefCell::new(Vec::new()),
             is_open: Cell::new(false),
-            sticky: Cell::new(false),
             pinned: Cell::new(false),
             page: Cell::new(Page::Clipboard),
             generation: Cell::new(0),
@@ -576,7 +574,7 @@ impl Notch {
         notch.mask.setPath(Some(&notch.target_shape()));
         notch.set_window(notch.target_frame());
         if !is_sample() {
-            notch.panel.orderFrontRegardless();
+            desk::show(&notch.panel);
         }
         notch
     }
@@ -588,7 +586,7 @@ impl Notch {
         for observer in self.observers.borrow_mut().drain(..) {
             unsafe { center.removeObserver(&*(Retained::as_ptr(&observer) as *const AnyObject)) };
         }
-        self.panel.orderOut(None);
+        desk::hide(&self.panel);
         // An open page keeps a timer running, and nothing else would stop it.
         if self.is_open.replace(false) {
             app().sync_visible_pages();
@@ -640,32 +638,20 @@ impl Notch {
         let resigned = RcBlock::new(move |_: NonNull<NSNotification>| {
             if let Some(n) = weak.upgrade() {
                 // Clicking another app while the panel has focus dismisses it.
-                if n.is_open.get() && n.sticky.get() && !n.menu_open.get() && !n.pinned.get() {
+                if n.is_open.get() && !n.menu_open.get() && !n.pinned.get() {
                     n.close();
                 }
             }
         });
-        let weak = Rc::downgrade(self);
-        let became = RcBlock::new(move |_: NonNull<NSNotification>| {
-            if let Some(n) = weak.upgrade() {
-                n.sticky.set(true);
-            }
-        });
-        let mut observers = self.observers.borrow_mut();
-        unsafe {
-            observers.push(center.addObserverForName_object_queue_usingBlock(
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
                 Some(NSWindowDidResignKeyNotification),
                 Some(panel),
                 None,
                 &resigned,
-            ));
-            observers.push(center.addObserverForName_object_queue_usingBlock(
-                Some(NSWindowDidBecomeKeyNotification),
-                Some(panel),
-                None,
-                &became,
-            ));
-        }
+            )
+        };
+        self.observers.borrow_mut().push(observer);
     }
 
     fn set_window(&self, frame: NSRect) {
@@ -772,7 +758,7 @@ impl Notch {
                 pages.shelf.unload();
             }
             if self.aside.get() {
-                self.panel.orderOut(None);
+                desk::hide(&self.panel);
             } else {
                 self.give_keyboard_back();
             }
@@ -780,11 +766,10 @@ impl Notch {
     }
 
     fn give_keyboard_back(&self) {
-        if self.panel.isKeyWindow() {
-            self.sticky.set(false);
+        if desk::has_keyboard(&self.panel) {
             // A borderless panel only gives up key status by leaving the screen.
-            self.panel.orderOut(None);
-            self.panel.orderFrontRegardless();
+            desk::hide(&self.panel);
+            desk::show(&self.panel);
         }
     }
 
@@ -795,9 +780,9 @@ impl Notch {
             return;
         }
         if aside {
-            self.panel.orderOut(None);
+            desk::hide(&self.panel);
         } else {
-            self.panel.orderFrontRegardless();
+            desk::show(&self.panel);
         }
     }
 
@@ -810,17 +795,15 @@ impl Notch {
         NSAnimationContext::runAnimationGroup(&changes);
     }
 
-    /// Opens the panel. A sticky open takes keyboard focus and stays until dismissed.
-    pub fn open(self: &Rc<Self>, sticky: bool) {
+    /// Opens the panel. With the keyboard it stays until it is dismissed, and otherwise it follows
+    /// the pointer.
+    pub fn open(self: &Rc<Self>, with_keyboard: bool) {
         self.cancel_pending();
         app().presence.someone_is_here();
-        if sticky {
-            self.sticky.set(true);
-        }
         if !self.is_open.get() {
             self.is_open.set(true);
             if self.aside.get() {
-                self.panel.orderFrontRegardless();
+                desk::show(&self.panel);
             }
             self.open.setHidden(false);
             self.open.setNeedsDisplay(true);
@@ -829,7 +812,7 @@ impl Notch {
             self.morph(0.34, EASE_OUT);
             self.sync_page();
         }
-        if sticky {
+        if with_keyboard {
             self.take_focus();
         }
     }
@@ -839,11 +822,11 @@ impl Notch {
         self.stop_pointer_check();
         self.point_at(None);
         self.pinned.set(false);
+        let covered = app().is_notch_covered();
         if !self.is_open.replace(false) {
             return;
         }
-        self.sticky.set(false);
-        if self.panel.isKeyWindow() {
+        if desk::has_keyboard(&self.panel) {
             // What is typed from now on is meant for the app behind the panel, so the panel gives
             // the keyboard back at once and skips the animation.
             self.generation.set(self.generation.get().wrapping_add(1));
@@ -862,6 +845,9 @@ impl Notch {
             pages.clip.reset();
         }
         self.sync_page();
+        if covered {
+            app().activities.can_be_seen();
+        }
     }
 
     /// Closes the panel after someone chose something in it. A pinned one stays, and only gives
@@ -876,13 +862,13 @@ impl Notch {
 
     /// Whether the panel is pinned while another app has the keyboard.
     pub fn stands_by(&self) -> bool {
-        self.pinned.get() && !self.panel.isKeyWindow()
+        self.pinned.get() && !desk::has_keyboard(&self.panel)
     }
 
     /// Gives the keyboard back if the panel has it, for the Command-V that follows a copy. Returns
     /// whether it did.
     pub fn return_keyboard(self: &Rc<Self>) -> bool {
-        let has_keyboard = self.panel.isKeyWindow();
+        let has_keyboard = desk::has_keyboard(&self.panel);
         if has_keyboard {
             self.finish();
         }
@@ -1025,7 +1011,7 @@ impl Notch {
     }
 
     fn take_focus(&self) {
-        self.panel.makeKeyAndOrderFront(None);
+        desk::take_keyboard(&self.panel);
         match (self.page.get(), self.pages.get()) {
             (Page::Clipboard, _) => self.panel.makeFirstResponder(Some(&self.search)),
             (Page::Focus, Some(pages)) => self.panel.makeFirstResponder(Some(&pages.focus.field)),
@@ -1051,9 +1037,6 @@ impl Notch {
         self.menu_open.set(true);
         show();
         self.menu_open.set(false);
-        if self.sticky.get() && !self.panel.isKeyWindow() {
-            self.sticky.set(false);
-        }
         self.recheck_hover();
     }
 
@@ -1064,7 +1047,7 @@ impl Notch {
         }
         if inside {
             self.pointer_moved();
-        } else if self.is_open.get() && !self.sticky.get() && !self.pinned.get() {
+        } else if self.is_open.get() && !desk::has_keyboard(&self.panel) && !self.pinned.get() {
             let weak = Rc::downgrade(self);
             *self.pending.borrow_mut() = Some(after(0.35, move || {
                 if let Some(n) = weak.upgrade()
@@ -1088,7 +1071,7 @@ impl Notch {
             self.cancel_pending();
             return;
         }
-        let p = NSEvent::mouseLocation();
+        let p = desk::pointer();
         let rests = |q: NSPoint| (p.x - q.x).hypot(p.y - q.y) <= DWELL_SLOP;
         if self.dwell.get().is_some_and(rests) {
             return;
@@ -1174,7 +1157,7 @@ impl Notch {
         self.page.set(page);
         self.open.setNeedsDisplay(true);
         self.sync_page();
-        if self.panel.isKeyWindow() {
+        if desk::has_keyboard(&self.panel) {
             self.take_focus();
         }
     }
@@ -1198,11 +1181,7 @@ impl Notch {
         }
         match page {
             Page::Clipboard => {
-                let hint = match app().store.counts().all {
-                    1 => "Search 1 clip".to_string(),
-                    n => format!("Search {n} clips"),
-                };
-                self.search.setPlaceholderString(Some(&ns(&hint)));
+                self.count_clips();
                 pages.clip.reload();
             }
             Page::Shelf => pages.shelf.reload(),
@@ -1218,6 +1197,14 @@ impl Notch {
         }
     }
 
+    fn count_clips(&self) {
+        let hint = match app().store.counts().all {
+            1 => "Search 1 clip".to_string(),
+            n => format!("Search {n} clips"),
+        };
+        self.search.setPlaceholderString(Some(&ns(&hint)));
+    }
+
     fn search_changed(self: &Rc<Self>) {
         if let Some(pages) = self.pages.get() {
             pages.clip.reload();
@@ -1225,10 +1212,13 @@ impl Notch {
     }
 
     /// A copy was stored while this notch exists.
-    pub fn clipboard_changed(self: &Rc<Self>) {
-        if self.is_open.get() && self.page.get() == Page::Clipboard {
+    pub fn clipboard_changed(&self) {
+        if let Some(pages) = self.pages.get()
+            && self.shows(Page::Clipboard)
+        {
             self.open.setNeedsDisplay(true);
-            self.sync_page();
+            self.count_clips();
+            pages.clip.refresh();
         }
     }
 
@@ -1306,10 +1296,25 @@ impl Notch {
     }
 
     /// Shows the name of a button as if the pointer rested on it.
-    #[cfg(feature = "render")]
+    #[cfg(feature = "dev")]
     pub fn show_name(&self, button: Button) {
         self.pointed.set(Some(button));
         self.show_tip();
+    }
+
+    /// The name of a button, if one shows.
+    #[cfg(feature = "dev")]
+    pub fn shown_name(&self) -> Option<&'static str> {
+        let button = self.pointed.get().filter(|_| !self.tip.isHidden())?;
+        Some(self.button_name(button))
+    }
+
+    /// Whether a card of the clipboard page is marked as copied.
+    #[cfg(feature = "dev")]
+    pub fn shows_copied(&self) -> bool {
+        self.pages
+            .get()
+            .is_some_and(|pages| pages.clip.shows_copied())
     }
 
     /// Writes a picture of the closed notch in front of a plain background.
@@ -1352,7 +1357,7 @@ impl Notch {
         );
     }
 
-    fn search_command(self: &Rc<Self>, selector: Sel) -> bool {
+    pub fn search_command(self: &Rc<Self>, selector: Sel) -> bool {
         let Some(pages) = self.pages.get() else {
             return false;
         };
@@ -1384,7 +1389,7 @@ impl Notch {
         false
     }
 
-    fn button_rect(&self, button: Button) -> NSRect {
+    pub fn button_rect(&self, button: Button) -> NSRect {
         let cy = self.geom.strip_h() / 2.0;
         let from_right = |i: f64| rect(OPEN_W - 38.0 - i * 30.0, cy - 12.0, 26.0, 24.0);
         match button {

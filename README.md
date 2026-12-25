@@ -97,11 +97,11 @@ Khay file chỉ nhớ đường dẫn, file gốc vẫn ở chỗ cũ. Riêng �
 
 Đo trong 60 giây lúc notch đóng, trên cùng một máy và trong cùng một ngày.
 
-| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.4.0 |
+| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.4.1 |
 |---|---|---|---|
-| CPU | 3,71% một lõi | 0,53% một lõi | 0,11% một lõi |
-| Bộ nhớ | 93,2 MB | 103,9 MB | 17,4 MB khi vừa mở app, bản 0.2.1 lên 38 MB sau khoảng nửa giờ dùng |
+| CPU | 3,71% một lõi | 0,53% một lõi | 0,09% và 0,14% một lõi, hai lượt đo |
+| Bộ nhớ | 93,2 MB | 103,9 MB | 17,9 MB khi vừa mở app, bản 0.4.0 lên 54 MB sau 44 phút dùng |
 
-Đây là kết quả của một lượt đo cho mỗi app, và ba app không được đo cùng lúc với cùng khối lượng việc. Trang thông số máy tốn khoảng 1,3% một lõi trong lúc đang mở. Mở cửa sổ Settings lần đầu làm bộ nhớ tăng thêm khoảng 17 MB và app giữ phần đó tới khi mở lại. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
+Hai app kia được đo một lượt, và ba app không được đo cùng lúc với cùng khối lượng việc. Trang thông số máy tốn khoảng 1,3% một lõi trong lúc đang mở. Mở cửa sổ Settings lần đầu làm bộ nhớ tăng thêm khoảng 17 MB và app giữ phần đó tới khi mở lại. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
 
 Cách đo, cấu trúc mã, lệnh điều khiển và danh sách phần chưa kiểm nằm ở [docs/ky-thuat.md](docs/ky-thuat.md). LiteNotch học nhiều ý từ [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio), xem [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

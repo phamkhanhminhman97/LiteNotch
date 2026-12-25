@@ -9,7 +9,7 @@ set -eu
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Library/Caches/lite-notch/target}"
 draw() {
-    cargo run --quiet --manifest-path "$root/Cargo.toml" --features render -- render "$1"
+    cargo run --quiet --manifest-path "$root/Cargo.toml" --features dev -- render "$1"
 }
 
 if [ "${1:?give a folder or --docs}" = "--docs" ]; then

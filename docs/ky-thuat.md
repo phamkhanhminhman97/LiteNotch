@@ -34,6 +34,12 @@ Ba dòng giữa được đo cùng lúc.
 
 Mở rồi đóng Settings 12 lần liên tiếp thì bộ nhớ dừng ở 32,8 MB, nên phần tăng thêm là bộ đệm một lần của AppKit.
 
+| Trạng thái của LiteNotch 0.4.1 | CPU, phần trăm một lõi | Số lần đánh thức mỗi giây | Bộ nhớ | Thời gian đo |
+|---|---|---|---|---|
+| Bản đã cài, notch đóng, vừa khởi động | 0,140% rồi 0,088% | 2,4 rồi 2,1 | 17,9 MB | hai lượt 60 giây |
+| Bản thử của `weigh.sh` | 0,086% | 2,0 | 17,1 MB | 60 giây |
+| Bản 0.4.0 sau 44 phút dùng thật, để so | chưa đo | chưa đo | 54 MB | một lần đọc |
+
 | So với app khác, notch đóng, 60 giây | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.1.0 | LiteNotch 0.2.0 |
 |---|---|---|---|---|
 | CPU | 3,71% | 0,525% | 0,125% | 0,117% |
@@ -103,7 +109,7 @@ Giảm giới hạn lịch sử không xoá gì ngay. App dọn các mục thừ
 
 App nào trên máy cũng gửi được các lệnh này. Vì vậy `activate`, `status` và `snapshot` chỉ chạy ở bản thử mở với `LITENOTCH_DIR`, hoặc sau khi chạy `defaults write local.minhman.litenotch developer -bool true`.
 
-Bản mở với `LITENOTCH_DIR` dùng cài đặt riêng ở `local.minhman.litenotch.test`, không đăng ký phím tắt, và chỉ nghe lệnh `ctl` được gọi với cùng biến đó. App thật không nhận các lệnh này.
+Bản mở với `LITENOTCH_DIR` dùng cài đặt riêng ở file `settings.plist` trong thư mục đó, không đăng ký phím tắt, và chỉ nghe lệnh `ctl` được gọi với cùng thư mục. Nhiều bản thử chạy cùng lúc được. App thật không nhận các lệnh này.
 
 ## Dữ liệu
 
@@ -139,6 +145,7 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 | `src/agents.rs` | Quét phiên AI và hạn mức theo chu kỳ, trang phiên AI |
 | `src/media.rs` | Trạng thái nhạc và trang nhạc |
 | `src/presence.rs` | Biết khi máy khoá, màn hình tắt, đổi người dùng, tiết kiệm pin, và app toàn màn hình |
+| `src/desk.rs` | Lối gọi chung tới con trỏ, bàn phím, clipboard và app phía trước. Lệnh `check` thay chúng bằng bản giả ở đây |
 | `src/system.rs`, `src/stats.rs` | Trang thông số máy và chu kỳ đọc của nó, các hàm đọc số từ macOS |
 | `src/sound.rs`, `src/brightness.rs` | Chỉ báo âm lượng, tai nghe và loa, độ sáng |
 | `src/activity.rs`, `src/power.rs` | Chỉ báo trên notch đóng và thứ tự ưu tiên của chúng, Caps Lock, pin |
@@ -146,7 +153,8 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 | `src/classify.rs` | Hàm thuần để nhận dạng link và màu, phân tích câu tìm, tạo chuỗi hiển thị |
 | `src/hotkey.rs`, `src/status.rs`, `src/menu.rs`, `src/settings.rs` | Phím tắt, biểu tượng thanh menu, menu, cài đặt |
 | `src/settings_window.rs` | Cửa sổ Settings. Mỗi mục là một dòng trong bảng ở đầu file |
-| `src/sample.rs` | Dữ liệu mẫu và lệnh `render`, chỉ có khi build với `--features render` |
+| `src/sample.rs` | Dữ liệu mẫu và lệnh `render`, chỉ có khi build với `--features dev` |
+| `src/check.rs` | Lệnh `check`, đi qua các việc người dùng làm với panel và cửa sổ Settings. Cũng chỉ có với `--features dev` |
 | `src/objc.rs`, `src/draw.rs`, `src/images.rs` | Ba lớp Objective-C của app, hàm vẽ, ảnh thu nhỏ và biểu tượng |
 | `crates/agent-sessions` | Đọc phiên Codex (`~/.codex/sessions`) và Claude Code (`~/.claude/projects`), chỉ đọc phần đuôi mới ghi. `limits.rs` đọc hạn mức và quyết định khi nào báo |
 | `crates/now-playing`, `crates/now-playing-helper` | Hỏi bài đang phát và gửi lệnh phát nhạc |
@@ -225,17 +233,20 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 ## Kiểm tra trước khi báo xong
 
 ```sh
-cargo test --workspace                      # 109 test
+cargo test --workspace                      # 110 test
+cargo run --features dev -- check           # 59 bước, khoảng 35 giây
 cargo clippy --workspace --all-targets --all-features
 cargo fmt --all --check
 sh scripts/dev/weigh.sh
 ```
 
+`check` chạy mã thật của app với con trỏ, bàn phím, clipboard và app phía trước giả, và không hiện cửa sổ nào. Vì vậy nó chạy được khi máy đang có người dùng, còn cách macOS thật sự trao bàn phím thì nó chỉ mô phỏng.
+
 Thư mục build nằm ngoài workspace, ở `~/Library/Caches/lite-notch/target`, để bộ đánh chỉ mục codebase-memory không quét file build. Đường dẫn trong `.cargo/config.toml` là đường dẫn tương đối và chỉ đúng khi repo nằm trong `minhman-workspace/personal`. Hai script trong `scripts/` tự đặt `CARGO_TARGET_DIR` nên chạy được ở mọi chỗ. Khi gọi `cargo` trực tiếp trong một bản clone khác thì chạy `export CARGO_TARGET_DIR=target` trước.
 
 ## Đã kiểm và chưa kiểm
 
-Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng từ âm lượng trở đi trên bản 0.3.0, bốn dòng cuối trên bản 0.4.0, cùng ngày 25/12/2026.
+Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng từ âm lượng trở đi trên bản 0.3.0, bốn dòng tiếp theo trên bản 0.4.0, dòng cuối trên bản 0.4.1, cùng ngày 25/12/2026.
 
 | Phần | Cách kiểm | Kết quả |
 |---|---|---|
@@ -265,13 +276,15 @@ Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file t
 | Chỉ báo âm lượng, độ sáng, Caps Lock | Đổi thật trên máy rồi trả về mức cũ, đọc `ctl status` của bản thử | Hiện đúng phần trăm, Caps Lock hiện ON rồi OFF |
 | Trang thông số máy | Test tự động đọc máy thật, và ảnh chụp trang | Có đủ số. Một chương trình thử chiếm trọn một nhân hiện đúng tên và mức dùng |
 | Trang thông số máy dừng khi đóng | Bản đã mở rồi đóng trang và bản chưa mở, đo cùng lúc 60 giây | CPU đều 0,108%, 1,9 và 2,0 lần thức mỗi giây |
-| Thông báo dưới notch, mở đúng trang, tên nút, ghim | Kịch bản 29 bước trên cửa sổ thật đặt ngoài màn hình, với con trỏ giả và cú bấm giả | Đúng cả |
-| Cửa sổ Settings, đổi phím tắt, ⌘W | Cùng kịch bản, 12 bước | Đúng cả |
+| Thông báo dưới notch, mở đúng trang, tên nút, ghim | `lite-notch check` | Đúng cả |
+| Cửa sổ Settings, đổi phím tắt, ⌘W | `lite-notch check` | Đúng cả |
 | Bàn phím khi panel đã ghim | Cửa sổ thật nhận bàn phím rồi trả lại | Panel ở lại, bàn phím về app đang dùng, ⌘⇧V lấy lại được |
 | Nút Open của thông báo AI | Bản đóng gói gọi trong lúc Calculator đứng trước | Codex ra trước |
+| Tám lỗi sửa ở bản 0.4.1 | Bảy lỗi được tái hiện bằng `check`, một test tự động và hai bản thử chạy song song, rồi chạy lại sau khi sửa. Điểm thứ tám là chính lệnh `check` | Trước khi sửa 10 bước hỏng, sau khi sửa không còn |
 
 Chưa kiểm được.
 
+- App dùng gần nhất trở lại phía trước sau khi đóng Settings, Clear History và AirDrop trên cửa sổ thật ở bản 0.4.1. Việc ghi nhớ app đó đã thử trên bản đóng gói trong lúc người dùng chuyển app, còn việc trả lại mới chạy trong `check` cho Settings.
 - Thông báo từ một phiên AI thật đang chờ trả lời. Luật chọn tin có test tự động, còn hình và nút được thử bằng dữ liệu mẫu.
 - Thông báo thu về nhãn ngắn khi có app toàn màn hình trên màn hình MacBook. Phần thu lại đã thử, còn việc nhận ra app toàn màn hình ở màn hình có notch thật thì chưa.
 - Settings bằng VoiceOver, và công tắc Launch at login trên bản đã cài.

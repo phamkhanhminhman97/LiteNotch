@@ -4,14 +4,15 @@ resolver = "3"
 
 [package]
 name = "lite-notch"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "A small notch utility for macOS: clipboard history and glanceable activities"
 publish = false
 
 [features]
-# Adds "lite-notch render", which draws every page and notice with made-up data.
-render = []
+# Adds "lite-notch render", which draws every page and notice with made-up data, and "lite-notch
+# check", which goes through what people do with the panel.
+dev = []
 
 [dependencies]
 agent-sessions = { path = "crates/agent-sessions" }

@@ -380,6 +380,34 @@ mod codex {
     }
 
     #[test]
+    fn question_is_remembered_when_much_is_written_after_it() {
+        let home = Home::new();
+        let path = home.rollout("thread-a");
+        let mut scanner = home.scanner();
+        let mut lines = start("thread-a", "/work/shop", "Pick a database");
+        lines.push(call("function_call", "request_user_input_async", "call-1"));
+        lines.push(output("function_call_output", "call-1", "{}"));
+        append(&path, &lines);
+        scanner.scan(SystemTime::now());
+
+        // A screenshot comes as one line.
+        let screenshot = "A".repeat(1_500_000);
+        append(
+            &path,
+            &[
+                call("custom_tool_call", "exec", "call-2"),
+                output("custom_tool_call_output", "call-2", &screenshot),
+                final_answer(),
+                event("task_complete"),
+            ],
+        );
+        assert_eq!(
+            state(&only(scanner.scan(SystemTime::now()))),
+            (Status::WaitingForUser, "Waiting for your answer")
+        );
+    }
+
+    #[test]
     fn message_appended_after_the_turn_keeps_the_thread_idle() {
         let home = Home::new();
         let path = home.rollout("thread-a");
@@ -959,6 +987,25 @@ fn file_added_to_an_already_listed_directory_is_found() {
 
     fs::remove_file(home.rollout("thread-a")).unwrap();
     assert_eq!(scanner.scan(later()).len(), 3);
+}
+
+#[test]
+fn old_directory_without_sessions_is_looked_at_once_a_minute() {
+    let home = Home::new();
+    let mut scanner = home.scanner();
+    append(
+        &home.file("codex/sessions/2026/01/15/rollout-2026-01-15T09-00-00-thread-d.jsonl.zst"),
+        &[json!("not json lines")],
+    );
+    let later = SystemTime::now() + 2 * HOUR;
+    assert!(scanner.scan(later).is_empty());
+
+    append(
+        &home.rollout("thread-a"),
+        &codex::start("thread-a", "/work/shop", "Resumed"),
+    );
+    assert!(scanner.scan(later + MINUTE / 2).is_empty());
+    assert_eq!(only(scanner.scan(later + 2 * MINUTE)).title, "Resumed");
 }
 
 #[test]

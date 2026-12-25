@@ -10,8 +10,9 @@ const TAIL: u64 = 64 * 1024;
 /// One line can be several MB (a tool output, a compacted history), so the first tail window
 /// may hold no complete line. The window grows up to this size before giving up.
 const MAX_TAIL: u64 = 1024 * 1024;
-/// A larger append is not replayed. The follower starts over from the tail.
-const MAX_APPEND: u64 = 256 * 1024;
+/// A larger append is not replayed. The follower starts over from the tail and forgets what came
+/// before it, such as a question, so there is room for a line of several MB with a picture in it.
+const MAX_APPEND: u64 = 4 * 1024 * 1024;
 
 pub(crate) trait Fold {
     fn line(&mut self, line: &[u8]);

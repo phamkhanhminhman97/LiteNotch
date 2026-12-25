@@ -1,6 +1,6 @@
 //! Process-wide state. Everything lives on the main thread.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -9,9 +9,7 @@ use std::sync::OnceLock;
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{
-    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSEvent, NSScreen,
-};
+use objc2_app_kit::{NSApplication, NSApplicationDidChangeScreenParametersNotification, NSScreen};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSTimer};
 
 use crate::activity::{self, Activities, Activity, GREEN, ORANGE};
@@ -19,6 +17,7 @@ use crate::agents::Agents;
 use crate::brightness::Brightness;
 use crate::card::{Act, Card};
 use crate::clipboard::Monitor;
+use crate::desk;
 use crate::draw::{Rgba, is_on_screen};
 use crate::focus::Focus;
 use crate::hotkey::Hotkey;
@@ -44,8 +43,8 @@ pub struct App {
     pub store: Store,
     pub cache: Cache,
     pub clip: Monitor,
-    /// None in "lite-notch render".
-    pub status: Option<StatusItem>,
+    /// Empty until init, and in "lite-notch render" and "lite-notch check".
+    pub status: OnceCell<StatusItem>,
     pub activities: Activities,
     pub agents: Agents,
     pub media: Media,
@@ -85,7 +84,7 @@ pub fn data_dir() -> PathBuf {
 /// The time that "lite-notch render" draws everything at, so that two pictures can be compared.
 static SAMPLE_TIME: OnceLock<f64> = OnceLock::new();
 
-#[cfg(feature = "render")]
+#[cfg(feature = "dev")]
 pub fn use_sample_time(at: f64) {
     let _ = SAMPLE_TIME.set(at);
 }
@@ -106,6 +105,7 @@ pub fn now() -> f64 {
 
 pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
     let app = create(mtm)?;
+    let _ = app.status.set(StatusItem::new(mtm));
     app.prune();
     app.shelf.forget_removed();
     app.store
@@ -139,7 +139,7 @@ pub fn create(mtm: MainThreadMarker) -> Result<Rc<App>, String> {
         store,
         cache: Cache::default(),
         clip: Monitor::new(),
-        status: (!is_sample()).then(|| StatusItem::new(mtm)),
+        status: OnceCell::new(),
         activities: Activities::default(),
         agents: Agents::new(),
         media: Media::default(),
@@ -164,7 +164,7 @@ pub fn create(mtm: MainThreadMarker) -> Result<Rc<App>, String> {
 fn full_screen(notches: &[Rc<Notch>]) -> Vec<bool> {
     // The first notch is always the one on the main display.
     let displays: Vec<_> = notches.iter().map(|n| n.geom.screen).collect();
-    presence::full_screen(&displays)
+    desk::full_screen(&displays)
 }
 
 fn watch_screens() {
@@ -196,6 +196,7 @@ impl App {
 
     /// Creates one notch window per screen, or only for the main screen.
     pub fn rebuild_notches(&self) {
+        let covered = self.is_notch_covered();
         // The list is emptied first, because tearing a notch down can reach back into it.
         let old = std::mem::take(&mut *self.notches.borrow_mut());
         for old in old {
@@ -206,10 +207,13 @@ impl App {
         *self.notches.borrow_mut() = notches.collect();
         self.activity_changed();
         self.check_full_screen();
+        if covered {
+            self.activities.can_be_seen();
+        }
     }
 
     /// Adds a notch for a display that need not exist.
-    #[cfg(feature = "render")]
+    #[cfg(feature = "dev")]
     pub fn add_notch(&self, geom: Geom) -> Rc<Notch> {
         let notch = Notch::new(self.mtm, geom);
         self.notches.borrow_mut().push(notch.clone());
@@ -242,8 +246,9 @@ impl App {
         self.notches.borrow().clone()
     }
 
-    pub fn is_panel_open(&self) -> bool {
-        self.notches.borrow().iter().any(|n| n.is_open())
+    /// Whether an open panel hides the closed notch on every display.
+    pub fn is_notch_covered(&self) -> bool {
+        self.notches.borrow().iter().all(|n| n.is_open())
     }
 
     pub fn is_card_pointed_at(&self) -> bool {
@@ -263,7 +268,7 @@ impl App {
 
     /// The notch on the screen under the mouse pointer, or the first one.
     pub fn active_notch(&self) -> Option<Rc<Notch>> {
-        let mouse = NSEvent::mouseLocation();
+        let mouse = desk::pointer();
         let list = self.notch_list();
         list.iter()
             .find(|n| is_on_screen(n.geom.screen, mouse))
@@ -390,7 +395,7 @@ impl App {
         self.agents.refresh();
         self.focus.refresh();
         if !self.is_away() {
-            self.activities.someone_is_back();
+            self.activities.can_be_seen();
             self.check_full_screen();
         }
     }
@@ -433,6 +438,13 @@ impl App {
         if notch.is_open() && !notch.stands_by() {
             notch.close();
         } else {
+            self.open_clipboard();
+        }
+    }
+
+    /// Opens the clipboard page with the search field focused.
+    pub fn open_clipboard(&self) {
+        if let Some(notch) = self.active_notch() {
             notch.set_page(Page::Clipboard);
             notch.open(true);
         }
@@ -508,7 +520,7 @@ impl App {
                     self.store.shelf().len(),
                     self.notches.borrow().len(),
                     notch.is_open(),
-                    notch.panel.isKeyWindow(),
+                    desk::has_keyboard(&notch.panel),
                     self.is_away(),
                     self.agents.sessions().len(),
                     self.agents.scans(),

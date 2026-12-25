@@ -22,7 +22,7 @@ pub const RED: Rgba = Rgba(1.0, 0.27, 0.23, 1.0);
 pub const LABEL: Text = Text::new(11.5, Rgba::white(0.92))
     .weight(Weight::Semibold)
     .tabular();
-/// How much longer an alert stays when it could not be seen.
+/// How long an alert stays at least once it can be seen.
 const UNSEEN_SECONDS: f64 = 3.0;
 /// The longest that a pointer on a card keeps it there.
 const HOLD_SECONDS: f64 = 30.0;
@@ -166,13 +166,10 @@ impl Activities {
     }
 
     fn expire(&self) {
-        // Nobody looks at a locked Mac, so an alert waits for someone_is_back.
-        if self.alerting.get() && app().is_away() {
-            return;
-        }
-        // An open panel covers the closed notch.
-        if self.alerting.get() && app().is_panel_open() {
-            self.expire_in(UNSEEN_SECONDS);
+        // Nobody looks at a locked Mac, and an open panel covers the closed notch. An alert waits
+        // for can_be_seen.
+        if self.alerting.get() && (app().is_away() || app().is_notch_covered()) {
+            self.timer.take();
             return;
         }
         // Someone who points at a card is about to click it.
@@ -183,17 +180,23 @@ impl Activities {
         self.clear();
     }
 
-    fn clear(&self) {
+    pub fn clear(&self) {
         *self.brief.borrow_mut() = None;
         self.alerting.set(false);
         app().activity_changed();
     }
 
-    /// Someone is at the Mac again and gets to see an alert from the meantime.
-    pub fn someone_is_back(&self) {
+    /// Someone is at the Mac again, or no panel covers the notch any more. An alert from the
+    /// meantime stays long enough to be read.
+    pub fn can_be_seen(&self) {
         if self.alerting.get() {
             let stale = now() - self.shown_at.get() > STALE_SECONDS;
-            self.expire_in(if stale { 0.0 } else { UNSEEN_SECONDS });
+            let left = self
+                .timer
+                .borrow()
+                .as_ref()
+                .map_or(0.0, |timer| timer.fireDate().timeIntervalSinceNow());
+            self.expire_in(if stale { 0.0 } else { left.max(UNSEEN_SECONDS) });
         }
     }
 

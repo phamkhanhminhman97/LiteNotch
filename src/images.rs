@@ -242,3 +242,23 @@ impl Cache {
         self.previews.borrow_mut().clear();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_file_does_not_give_its_icon_to_others() {
+        let name = format!("lite-notch-icon-{}.pdf", std::process::id());
+        let real = std::env::temp_dir().join(name);
+        std::fs::write(&real, "%PDF-1.4").unwrap();
+        let real_path = real.to_string_lossy();
+        let picture = |cache: &Cache| cache.file_icon(&real_path).TIFFRepresentation();
+        let expected = picture(&Cache::default());
+
+        let cache = Cache::default();
+        cache.file_icon("/nowhere/gone.pdf");
+        assert!(picture(&cache) == expected);
+        std::fs::remove_file(&real).unwrap();
+    }
+}

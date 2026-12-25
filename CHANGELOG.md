@@ -2,6 +2,18 @@
 
 Mỗi phiên bản ghi những gì người dùng thấy khác đi, và chi phí lúc để yên nếu nó đổi.
 
+## 0.4.1, 25/12/2026
+
+Bản này chỉ sửa lỗi.
+
+- Nhấn Return dán đúng thẻ đang chọn, kể cả khi có mục mới tới giữa chừng. Dải thẻ cũng không còn nhảy về đầu khi có mục mới, khi ghim hay xoá thẻ.
+- Panel tự đóng lại theo con trỏ sau khi bỏ ghim.
+- Thông báo quan trọng luôn hiện ít nhất 3 giây sau khi panel đóng. Panel ghim ở một màn hình không còn làm thông báo treo ở màn hình kia.
+- **Open Clipboard** trong menu luôn mở trang clipboard. Trước đây nó đóng panel nếu panel đang mở.
+- Đóng Settings, Clear History hay AirDrop thì app dùng gần nhất trở lại phía trước. Nếu bạn đã chuyển sang app khác thì app đó giữ nguyên chỗ.
+- Phiên Codex đang chờ trả lời không còn bị báo là đã xong khi nó ghi một lượng lớn dữ liệu, như ảnh chụp màn hình, ngay sau câu hỏi.
+- Mỗi bản thử có cài đặt và lệnh điều khiển riêng theo thư mục của nó.
+
 ## 0.4.0, 25/12/2026
 
 - Thông báo về phiên AI, hạn mức và hẹn giờ thả xuống dưới notch, có tên dự án và nút bấm như **Open**, **Start**, **Skip Break**. Tắt được trong Settings › Notices.
