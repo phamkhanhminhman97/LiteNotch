@@ -24,6 +24,16 @@ Cách cài và cách dùng nằm ở [README](../README.md).
 
 Ba dòng giữa được đo cùng lúc.
 
+| Trạng thái của LiteNotch 0.4.0 | CPU, phần trăm một lõi | Số lần đánh thức mỗi giây | Bộ nhớ | Thời gian đo |
+|---|---|---|---|---|
+| Bản đã cài, notch đóng, vừa khởi động | 0,111% | 2,0 | 17,4 MB | 60 giây |
+| Bản thử của `weigh.sh` | 0,081% | 2,0 | 17,7 MB | 60 giây |
+| Bản thử không có phiên AI, trước khi mở Settings | 0,087% | 2,0 | 15,0 MB | 1 giây |
+| Cùng bản đó, Settings đang mở | 0,080% | 2,0 | 35,4 MB | 1 giây |
+| Cùng bản đó, đã đóng Settings | 0,055% | 2,0 | 31,6 MB | 1 giây |
+
+Mở rồi đóng Settings 12 lần liên tiếp thì bộ nhớ dừng ở 32,8 MB, nên phần tăng thêm là bộ đệm một lần của AppKit.
+
 | So với app khác, notch đóng, 60 giây | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.1.0 | LiteNotch 0.2.0 |
 |---|---|---|---|---|
 | CPU | 3,71% | 0,525% | 0,125% | 0,117% |
@@ -35,35 +45,40 @@ Ba dòng giữa được đo cùng lúc.
 - OneNotch và LiteNotch 0.1.0 được đo khi có 3 phiên Codex đang chạy. OneNotch chạy hoạt ảnh liên tục cho chỉ báo phiên AI, và phần lớn chênh lệch CPU đến từ đó.
 - Oyenza Studio được đo cùng lúc với LiteNotch 0.2.0. Lúc đó nó đã chạy hơn một giờ và đã mở nhiều trang, nên phần bộ nhớ không so ngang được với một app vừa khởi động.
 
-Đo lại bằng lệnh sau.
+Đo app đang chạy bằng lệnh đầu. Lệnh thứ hai build một bản mới, chạy nó cạnh app thật trong hơn một phút rồi so với trần trong `weight-budget.toml`. Vượt trần thì lệnh báo lỗi.
 
 ```sh
 cargo run --release --example usage -- 60 $(pgrep -f 'LiteNotch.app/Contents/MacOS')
+sh scripts/dev/weigh.sh
 ```
 
 ## Quyền macOS
 
 | Quyền | Dùng cho | Hiện trạng trên máy này |
 |---|---|---|
-| Accessibility | Gửi phím ⌘V sau khi bấm thẻ | Chưa cấp. Chọn Paste on Click trong menu để macOS hỏi, rồi bật LiteNotch ở System Settings › Privacy & Security › Accessibility. App ký ad-hoc nên sau mỗi lần build lại macOS có thể đòi cấp lại. |
+| Accessibility | Gửi phím ⌘V sau khi bấm thẻ | Chưa cấp. Bật Paste on click trong Settings › Clipboard để macOS hỏi, rồi bật LiteNotch ở System Settings › Privacy & Security › Accessibility. App ký ad-hoc nên sau mỗi lần build lại macOS có thể đòi cấp lại. |
 | Paste from Other Apps | Đọc clipboard của app khác | macOS trả về mức "always allow" cho app, không cần làm gì. Nếu mức này bị đổi sang Ask hay Deny, app ngừng đọc và trang clipboard hiện hướng dẫn. |
 
 Mọi phần còn lại chạy không cần quyền, gồm phím tắt ⌘⇧V, chỉ báo Caps Lock, âm lượng, tai nghe và độ sáng, thông số máy, kéo thả file, AirDrop và nhận biết app toàn màn hình.
 
 ## Đổi phím tắt và các giới hạn
 
-Đổi phím tắt bằng `defaults write local.minhman.litenotch hotkey.keyCode -int <mã phím>` và `hotkey.modifiers -int <tổng>` (Command 256, Shift 512, Option 2048, Control 4096), rồi mở lại app. Các khoá sau đổi theo cùng cách.
+Cửa sổ Settings đổi được mọi thứ trong bảng dưới, trừ `developer`. Muốn giá trị khác những gì cửa sổ đưa ra thì chạy `defaults write local.minhman.litenotch <khoá> -int <số>` rồi mở lại app.
 
 | Khoá | Ý nghĩa | Mặc định |
 |---|---|---|
+| `hotkey.keyCode`, `hotkey.modifiers` | Phím tắt, gồm mã phím và tổng của Command 256, Shift 512, Option 2048, Control 4096 | 9 và 768 |
+| `hover.milliseconds` | Thời gian con trỏ dừng trên notch trước khi panel mở, từ 50 tới 2000 | 220 |
 | `history.maxItems` | Số mục clipboard tối đa | 500 |
 | `history.retentionDays` | Số ngày giữ mục clipboard | 30 |
 | `focus.minutes` | Độ dài một phiên tập trung, từ 5 tới 120 | 25 |
+| `focus.shortBreak`, `focus.longBreak` | Độ dài nghỉ ngắn và nghỉ dài, từ 1 tới 60 phút | 5 và 15 |
+| `focus.round` | Số phiên trước lần nghỉ dài, từ 2 tới 6 | 4 |
 | `developer` | Cho phép ba lệnh `ctl` ghi file và gửi phím, xem mục sau | tắt |
 
 Số mục nằm trong khoảng 20 tới 5000, số ngày trong khoảng 1 tới 3650. Đặt 0 thì app dùng mức cao nhất của khoảng đó.
 
-Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số ở đầu `src/focus.rs`. Bấm dừng giữa lúc nghỉ dài, hoặc để hẹn giờ đứng yên quá 4 giờ, thì lần chạy sau bắt đầu vòng mới.
+Giảm giới hạn lịch sử không xoá gì ngay. App dọn các mục thừa sau mỗi 40 lần chép và lúc khởi động. Bấm dừng giữa lúc nghỉ dài, hoặc để hẹn giờ đứng yên quá 4 giờ, thì lần chạy sau bắt đầu vòng mới.
 
 ## Lệnh điều khiển
 
@@ -80,12 +95,15 @@ Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số �
 | `reload` | Dựng lại các cửa sổ notch, như sau khi đổi màn hình |
 | `rest` | Dừng các bộ hẹn giờ như khi khoá máy, tới khi panel được mở |
 | `activate` | Làm như phím Return, tức dán hoặc chép thẻ đang chọn |
+| `settings` | Mở cửa sổ Settings |
 | `status <file>` | Ghi hiện trạng ra file. Dùng đường dẫn tuyệt đối |
-| `snapshot <file.png> [trang]` | Vẽ panel ra ảnh PNG mà không hiện lên màn hình |
-| `demo copy\|caps\|volume\|brightness\|headphones\|battery\|low\|done\|waiting\|music` | Hiện thử một chỉ báo trong 4 giây |
+| `snapshot <file.png> [trang]` | Vẽ panel ra ảnh PNG mà không hiện lên màn hình. Thay tên trang bằng `closed` để vẽ notch lúc đóng |
+| `demo copy\|caps\|volume\|brightness\|headphones\|battery\|low\|done\|waiting\|break\|music` | Hiện thử một chỉ báo trong 4 giây |
 | `quit` | Thoát app |
 
 App nào trên máy cũng gửi được các lệnh này. Vì vậy `activate`, `status` và `snapshot` chỉ chạy ở bản thử mở với `LITENOTCH_DIR`, hoặc sau khi chạy `defaults write local.minhman.litenotch developer -bool true`.
+
+Bản mở với `LITENOTCH_DIR` dùng cài đặt riêng ở `local.minhman.litenotch.test`, không đăng ký phím tắt, và chỉ nghe lệnh `ctl` được gọi với cùng biến đó. App thật không nhận các lệnh này.
 
 ## Dữ liệu
 
@@ -113,6 +131,7 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 | `src/main.rs` | Điểm vào, lệnh `ctl`, khoá một bản chạy, ghi lý do sập |
 | `src/app.rs` | Trạng thái chung của app, khởi động, xử lý lệnh `ctl` |
 | `src/notch.rs` | Cửa sổ notch, gồm hình dạng, mở và đóng, thanh trên, nhận file kéo vào, chỉ báo lúc đóng |
+| `src/card.rs` | Thông báo thả xuống dưới notch, gồm bố cục, nút bấm và việc nút làm |
 | `src/clipboard.rs` | Theo dõi pasteboard, ghi mục mới, chép lại, gửi phím dán |
 | `src/clip_page.rs` | Trang clipboard với chip lọc, dải thẻ, kéo thẻ ra, menu của thẻ |
 | `src/shelf.rs` | Khay file gồm nhận file, theo dấu file, ảnh Quick Look, AirDrop, và trang của nó |
@@ -126,6 +145,8 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 | `src/store.rs` | Lưu trữ SQLite cho clipboard, khay file và to do |
 | `src/classify.rs` | Hàm thuần để nhận dạng link và màu, phân tích câu tìm, tạo chuỗi hiển thị |
 | `src/hotkey.rs`, `src/status.rs`, `src/menu.rs`, `src/settings.rs` | Phím tắt, biểu tượng thanh menu, menu, cài đặt |
+| `src/settings_window.rs` | Cửa sổ Settings. Mỗi mục là một dòng trong bảng ở đầu file |
+| `src/sample.rs` | Dữ liệu mẫu và lệnh `render`, chỉ có khi build với `--features render` |
 | `src/objc.rs`, `src/draw.rs`, `src/images.rs` | Ba lớp Objective-C của app, hàm vẽ, ảnh thu nhỏ và biểu tượng |
 | `crates/agent-sessions` | Đọc phiên Codex (`~/.codex/sessions`) và Claude Code (`~/.claude/projects`), chỉ đọc phần đuôi mới ghi. `limits.rs` đọc hạn mức và quyết định khi nào báo |
 | `crates/now-playing`, `crates/now-playing-helper` | Hỏi bài đang phát và gửi lệnh phát nhạc |
@@ -152,6 +173,11 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 - Khi macOS tự chỉnh độ sáng theo ánh sáng phòng, app chỉ báo thay đổi từ 5% trở lên trong 0,3 giây, vì một lần bấm phím đổi 6,25%.
 - Thanh âm lượng và độ sáng của macOS vẫn hiện song song. Apple không có cách công khai để ẩn nó. Các app khác thường chặn phím bằng quyền Accessibility hoặc can thiệp vào tiến trình của hệ thống, hai cách này chưa được thử ở đây.
 - Trang thông số máy đọc lần đầu lúc mở trang, đọc lần hai sau 0,7 giây để có số so sánh, rồi đọc mỗi 2 giây. Việc đọc nằm ở luồng phụ. Lần đầu mất 47 ms, các lần sau 4 tới 15 ms. Đóng trang thì bộ hẹn giờ và mọi số đã đọc đều bị bỏ.
+- Thông báo dưới notch có nút, nên lúc nó đang hiện thì rê chuột không mở panel. Con trỏ nằm trên thông báo thì giữ nó lại, lâu nhất 30 giây. App hỏi vị trí con trỏ mỗi giây trong lúc đó, vì macOS không phải lúc nào cũng báo con trỏ đã rời một cửa sổ vừa đổi cỡ.
+- Khi một app đang toàn màn hình trên màn hình có notch thật, thông báo thu về nhãn ngắn hai bên notch để không đè lên video hay slide. App chỉ xem danh sách cửa sổ vào lúc có thông báo.
+- Rê chuột chỉ đổi trang khi có tin mới hoặc phiên AI đang chờ. Hẹn giờ đang chạy thì rê chuột vẫn mở trang xem lần trước, còn bấm mới mở trang hẹn giờ.
+- App chạy nền vẫn đưa được app khác ra trước bằng `activateWithOptions`. Đã thử từ bản đóng gói, với một app thứ ba đang đứng trước.
+- ⌘W cần một menu chính. App chỉ đặt menu đó trong lúc cửa sổ Settings mở.
 - App thường chỉ đọc được mức dùng của các tiến trình cùng người dùng. Danh sách trên trang thông số vì vậy tên là "Your apps" và không có tiến trình hệ thống như WindowServer. Số CPU ở vòng tròn thì tính cả máy.
 
 ## Học từ Oyenza Studio
@@ -166,6 +192,10 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | Hạn mức AI | Đọc số có sẵn trên máy, không cần token và không gọi mạng |
 | Ẩn khi có app toàn màn hình | Xét riêng từng màn hình, bất kể app nào đang ở trước |
 | Nghỉ khi khoá máy hoặc tắt màn hình | Áp dụng cho mọi bộ hẹn giờ lặp lại |
+| Thông báo hai dòng có nút, bấm vào thì mở đúng trang | Chỉ dùng cho phiên AI, hạn mức và hẹn giờ. Âm lượng, pin và các tin ngắn vẫn ở hai bên notch |
+| Tên nút khi rê chuột, nút ghim | Khi ghim, dán và chép vẫn trả bàn phím về app đang dùng |
+| Cửa sổ cài đặt | Nút và danh sách là của macOS, có nhãn cho VoiceOver. Oyenza tự vẽ các nút này |
+| Xuất ảnh mọi trang bằng dữ liệu mẫu, trần mức dùng, ghi chú phiên bản | Lệnh xuất ảnh nằm sau một tuỳ chọn build để app cài đặt không nặng thêm |
 | Chờ 0,22 giây trước khi mở panel | Đếm lại từ đầu nếu con trỏ còn di chuyển quá 4 điểm |
 | Thông số máy | Chỉ đọc khi trang đang mở, thêm GPU, tốc độ mạng và danh sách app, gộp tiến trình phụ vào app của nó |
 | Chỉ báo âm lượng, tai nghe | Thêm chỉ báo khi đổi loa và khi đổi độ sáng |
@@ -185,25 +215,27 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | `scripts/install.sh` | Build, đóng gói vào `/Applications` rồi mở app |
 | `scripts/bundle.sh [đường dẫn]` | Build và đóng gói, mặc định ra `dist/LiteNotch.app` |
 | `scripts/dev/icon.swift` | Vẽ icon app, ghi ra `packaging/AppIcon.icns` và `docs/icon.png` |
+| `scripts/dev/screens.sh <thư mục> [thư mục cũ]` | Xuất ảnh mọi trang, thông báo và trang Settings. Có thư mục cũ thì in tên những ảnh đã đổi. `--docs` làm mới ảnh trong `docs/` |
+| `scripts/dev/weigh.sh` | Đo một bản build mới và so với `weight-budget.toml` |
 | `scripts/dev/dragtest.swift` | Kéo file vào và ra khỏi notch bằng con trỏ thật để thử khay file |
 | `src/status.rs`, hàm `menu_bar_icon` | Vẽ biểu tượng trên thanh menu |
 
-Năm ảnh trang trong `docs/` chụp bằng `ctl snapshot` trên dữ liệu mẫu. Chạy app với `LITENOTCH_DIR` và `HOME` trỏ tới thư mục mẫu để ảnh không chứa phiên AI hay hạn mức thật. Ảnh thông số máy chụp từ một bản sao mã đã thay số liệu và danh sách app bằng số mẫu.
+Ảnh trong `docs/`, trừ icon, làm bằng `sh scripts/dev/screens.sh --docs`. Dữ liệu mẫu nằm ở `src/sample.rs`, và giờ trong ảnh được giữ cố định nên hai lần chạy cùng một mã cho ra file giống hệt nhau.
 
 ## Kiểm tra trước khi báo xong
 
 ```sh
-cargo test --workspace                      # 97 test
-cargo clippy --workspace --all-targets      # không còn cảnh báo
+cargo test --workspace                      # 109 test
+cargo clippy --workspace --all-targets --all-features
 cargo fmt --all --check
-sh scripts/bundle.sh
+sh scripts/dev/weigh.sh
 ```
 
 Thư mục build nằm ngoài workspace, ở `~/Library/Caches/lite-notch/target`, để bộ đánh chỉ mục codebase-memory không quét file build. Đường dẫn trong `.cargo/config.toml` là đường dẫn tương đối và chỉ đúng khi repo nằm trong `minhman-workspace/personal`. Hai script trong `scripts/` tự đặt `CARGO_TARGET_DIR` nên chạy được ở mọi chỗ. Khi gọi `cargo` trực tiếp trong một bản clone khác thì chạy `export CARGO_TARGET_DIR=target` trước.
 
 ## Đã kiểm và chưa kiểm
 
-Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng cuối trên bản 0.3.0, cùng ngày 25/12/2026.
+Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng từ âm lượng trở đi trên bản 0.3.0, bốn dòng cuối trên bản 0.4.0, cùng ngày 25/12/2026.
 
 | Phần | Cách kiểm | Kết quả |
 |---|---|---|
@@ -233,8 +265,16 @@ Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file t
 | Chỉ báo âm lượng, độ sáng, Caps Lock | Đổi thật trên máy rồi trả về mức cũ, đọc `ctl status` của bản thử | Hiện đúng phần trăm, Caps Lock hiện ON rồi OFF |
 | Trang thông số máy | Test tự động đọc máy thật, và ảnh chụp trang | Có đủ số. Một chương trình thử chiếm trọn một nhân hiện đúng tên và mức dùng |
 | Trang thông số máy dừng khi đóng | Bản đã mở rồi đóng trang và bản chưa mở, đo cùng lúc 60 giây | CPU đều 0,108%, 1,9 và 2,0 lần thức mỗi giây |
+| Thông báo dưới notch, mở đúng trang, tên nút, ghim | Kịch bản 29 bước trên cửa sổ thật đặt ngoài màn hình, với con trỏ giả và cú bấm giả | Đúng cả |
+| Cửa sổ Settings, đổi phím tắt, ⌘W | Cùng kịch bản, 12 bước | Đúng cả |
+| Bàn phím khi panel đã ghim | Cửa sổ thật nhận bàn phím rồi trả lại | Panel ở lại, bàn phím về app đang dùng, ⌘⇧V lấy lại được |
+| Nút Open của thông báo AI | Bản đóng gói gọi trong lúc Calculator đứng trước | Codex ra trước |
 
 Chưa kiểm được.
+
+- Thông báo từ một phiên AI thật đang chờ trả lời. Luật chọn tin có test tự động, còn hình và nút được thử bằng dữ liệu mẫu.
+- Thông báo thu về nhãn ngắn khi có app toàn màn hình trên màn hình MacBook. Phần thu lại đã thử, còn việc nhận ra app toàn màn hình ở màn hình có notch thật thì chưa.
+- Settings bằng VoiceOver, và công tắc Launch at login trên bản đã cài.
 
 - Tai nghe và loa thật được nối, ngắt hay đổi. Luật chọn thông báo có test tự động. Lúc làm máy đang phát tiếng nên không đổi loa để thử.
 - Độ sáng khi macOS tự chỉnh theo ánh sáng phòng. Máy này đang tắt tính năng đó. Cũng chưa biết chỉ báo có hiện khi màn hình tự mờ lúc để yên hay không.
@@ -252,7 +292,8 @@ Chưa kiểm được.
 - Cắm và rút sạc thật, pin yếu thật. Sau một lần rút sạc, dòng `battery` của `ctl status` phải ghi số lần báo lớn hơn 0.
 - Nhạc từ Spotify, Apple Music, YouTube thật. Bản 0.2.0 yêu cầu macOS giao thông báo của Spotify và Apple Music ngay, vì macOS giữ lại thông báo loại này cho app không ở phía trước.
 - Phiên Claude Code đang chạy và trạng thái chờ duyệt quyền.
-- Bấm một dòng ở trang phiên AI, mục Delete của clipboard, Clear History và Launch at Login.
+- Bấm một dòng ở trang phiên AI. Hàm đưa app ra trước mà nó gọi thì đã kiểm.
+- Mục Delete của clipboard và Clear History.
 - Sao chép ảnh từ Safari. App coi "ảnh kèm một địa chỉ" là ảnh, đây là suy đoán về cách Safari ghi clipboard.
 
 ## Chưa làm so với OneNotch

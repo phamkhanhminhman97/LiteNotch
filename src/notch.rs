@@ -1,4 +1,5 @@
-//! One notch window per screen: the black shape, its open and closed states, and the top bar.
+//! One notch window per screen: the black shape, its open and closed states, the cards that drop
+//! out of the closed one, and the top bar.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
@@ -7,32 +8,35 @@ use std::rc::{Rc, Weak};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, Message, msg_send, sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send, sel};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceCustomization,
-    NSAppearanceNameDarkAqua, NSBezierPath, NSColor, NSCompositingOperation, NSDraggingInfo,
-    NSEvent, NSScreen, NSTextField, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSAppearanceNameDarkAqua, NSBezierPath, NSColor, NSDraggingInfo, NSEvent, NSScreen,
+    NSTextField, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
     NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification, NSWorkspace,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{CGMutablePath, CGPath};
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NSTimer};
+use objc2_foundation::{
+    NSAffineTransform, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSTimer,
+};
 use objc2_quartz_core::{
     CABasicAnimation, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer, CATransaction,
 };
 
-use crate::activity::LABEL;
+use crate::activity::{Activity, LABEL};
 use crate::agents::AgentsPage;
-use crate::app::app;
+use crate::app::{app, is_sample};
+use crate::card::{Act, CARD_H};
 use crate::clip_page::ClipPage;
 use crate::clipboard;
-use crate::draw::{Rgba, contains, draw_symbol, fill_rrect, rect};
+use crate::draw::{Rgba, Text, Weight, contains, draw_symbol, fill_rrect, rect};
 use crate::focus::FocusPage;
 use crate::images;
 use crate::media::MediaPage;
 use crate::menu::Menu;
 use crate::objc::{Canvas, DragInfo, Handler, Panel, Target, after, ns, text_field};
-use crate::settings::{self, Flag};
+use crate::settings::{self, Flag, Number};
 use crate::shelf::{self, ShelfPage};
 use crate::status;
 use crate::system::SystemPage;
@@ -43,6 +47,7 @@ pub const OPEN_W: f64 = 700.0;
 /// Height of the page area under the top bar.
 pub const BODY_H: f64 = 162.0;
 const RADIUS_CLOSED: f64 = 8.0;
+const RADIUS_CARD: f64 = 18.0;
 const RADIUS_OPEN: f64 = 22.0;
 /// Sits above the menu bar (24) and status items (25).
 const WINDOW_LEVEL: isize = 27;
@@ -57,10 +62,13 @@ const EASE_IN_OUT: [f32; 4] = [0.4, 0.0, 0.2, 1.0];
 const KEY_ESCAPE: u16 = 53;
 /// How far the window reaches over the top edge of the screen.
 const OVERLAP: f64 = 1.0;
-/// Oyenza Studio went from 0.14 to 0.22 seconds because the shorter time caught passing pointers.
-const HOVER_DWELL: f64 = 0.22;
 /// A pointer that moved farther than this since the dwell began has not come to rest.
 const DWELL_SLOP: f64 = 4.0;
+/// How long the pointer rests on a button of the bar before its name appears.
+const TIP_DWELL: f64 = 0.5;
+const TIP: Text = Text::new(11.0, Rgba::white(0.92))
+    .weight(Weight::Medium)
+    .center();
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -72,14 +80,69 @@ pub enum Page {
     System,
 }
 
-const PAGES: [(Page, &str); 6] = [
-    (Page::Clipboard, "doc.on.clipboard"),
-    (Page::Shelf, "tray"),
-    (Page::Agents, "sparkles"),
-    (Page::Media, "music.note"),
-    (Page::Focus, "timer"),
-    (Page::System, "gauge.with.dots.needle.33percent"),
-];
+impl Page {
+    /// In the order of the tabs.
+    pub const ALL: [Page; 6] = [
+        Page::Clipboard,
+        Page::Shelf,
+        Page::Agents,
+        Page::Media,
+        Page::Focus,
+        Page::System,
+    ];
+
+    /// Name for "lite-notch ctl".
+    pub fn key(self) -> &'static str {
+        match self {
+            Page::Clipboard => "clipboard",
+            Page::Shelf => "shelf",
+            Page::Agents => "agents",
+            Page::Media => "media",
+            Page::Focus => "focus",
+            Page::System => "system",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Clipboard => "Clipboard",
+            Page::Shelf => "Shelf",
+            Page::Agents => "AI Sessions",
+            Page::Media => "Now Playing",
+            Page::Focus => "Focus and Tasks",
+            Page::System => "System",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Clipboard => "doc.on.clipboard",
+            Page::Shelf => "tray",
+            Page::Agents => "sparkles",
+            Page::Media => "music.note",
+            Page::Focus => "timer",
+            Page::System => "gauge.with.dots.needle.33percent",
+        }
+    }
+}
+
+/// A button of the top bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Button {
+    Tab(Page),
+    Pause,
+    Pin,
+    More,
+}
+
+/// What a live activity adds to the closed notch.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Room {
+    left: f64,
+    right: f64,
+    /// Height of a card, which hangs under the notch.
+    below: f64,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Geom {
@@ -143,21 +206,21 @@ impl Geom {
         self.frame(self.stage_w(), self.open_h())
     }
 
-    fn closed_frame(&self, slots: (f64, f64)) -> NSRect {
+    fn closed_frame(&self, room: Room) -> NSRect {
         self.frame(
-            self.notch_w + 2.0 * slots.0.max(slots.1) + 2.0 * EAR,
-            self.notch_h,
+            self.notch_w + 2.0 * room.left.max(room.right) + 2.0 * EAR,
+            self.notch_h + room.below,
         )
     }
 
     /// The visible part of closed_frame, which is wider on one side when only that side has a label.
-    fn closed_shape(&self, slots: (f64, f64)) -> NSRect {
-        let frame = self.closed_frame(slots);
-        let spare = slots.0.max(slots.1);
+    fn closed_shape(&self, room: Room) -> NSRect {
+        let frame = self.closed_frame(room);
+        let spare = room.left.max(room.right);
         rect(
-            frame.origin.x + spare - slots.0,
+            frame.origin.x + spare - room.left,
             frame.origin.y,
-            frame.size.width - 2.0 * spare + slots.0 + slots.1,
+            frame.size.width - 2.0 * spare + room.left + room.right,
             frame.size.height,
         )
     }
@@ -238,13 +301,6 @@ fn path_object(path: &CGPath) -> &AnyObject {
     unsafe { &*(path as *const CGPath as *const AnyObject) }
 }
 
-struct Bar {
-    tabs: [NSRect; PAGES.len()],
-    search: NSRect,
-    pause: NSRect,
-    more: NSRect,
-}
-
 struct Pages {
     clip: Rc<ClipPage>,
     shelf: Rc<ShelfPage>,
@@ -263,6 +319,10 @@ pub struct Notch {
     mask: Retained<CAShapeLayer>,
     closed: Retained<Canvas>,
     open: Retained<Canvas>,
+    /// The name of the button under the pointer, over the page.
+    tip: Retained<Canvas>,
+    tip_timer: RefCell<Option<Retained<NSTimer>>>,
+    pointed: Cell<Option<Button>>,
     pub search: Retained<NSTextField>,
     search_delegate: OnceCell<Retained<Target>>,
     pages: OnceCell<Pages>,
@@ -270,13 +330,14 @@ pub struct Notch {
     is_open: Cell<bool>,
     /// Opened from the keyboard or holding focus. A sticky panel ignores the pointer leaving.
     sticky: Cell<bool>,
+    /// Stays open until it is closed by hand, whatever the pointer and the keyboard do.
+    pinned: Cell<bool>,
     page: Cell<Page>,
     generation: Cell<u32>,
     pending: RefCell<Option<Retained<NSTimer>>>,
     /// Where the pointer was when the wait before opening began.
     dwell: Cell<Option<NSPoint>>,
-    /// Width added left and right of the closed notch by the current live activity.
-    slots: Cell<(f64, f64)>,
+    room: Cell<Room>,
     menu: RefCell<Option<Menu>>,
     menu_open: Cell<bool>,
     /// The drag over the window that was looked at last, and whether the shelf can keep it.
@@ -292,6 +353,7 @@ pub struct Notch {
 struct RootHandler(Weak<Notch>);
 struct ClosedHandler(Weak<Notch>);
 struct OpenHandler(Weak<Notch>);
+struct TipHandler(Weak<Notch>);
 
 impl Handler for RootHandler {
     fn mouse_entered(&self, _view: &Canvas) {
@@ -303,12 +365,14 @@ impl Handler for RootHandler {
 
     fn mouse_exited(&self, _view: &Canvas) {
         if let Some(n) = self.0.upgrade() {
+            n.point_at(None);
             n.hover(false);
         }
     }
 
-    fn mouse_moved(&self, _view: &Canvas, _p: NSPoint) {
+    fn mouse_moved(&self, view: &Canvas, p: NSPoint) {
         if let Some(n) = self.0.upgrade() {
+            n.point_at(n.button_at(n.open.convertPoint_fromView(p, Some(view))));
             n.pointer_moved();
         }
     }
@@ -339,9 +403,9 @@ impl Handler for ClosedHandler {
         }
     }
 
-    fn mouse_down(&self, _view: &Canvas, _p: NSPoint, _ev: &NSEvent) {
+    fn mouse_down(&self, _view: &Canvas, p: NSPoint, _ev: &NSEvent) {
         if let Some(n) = self.0.upgrade() {
-            n.open(false);
+            n.closed_click(p);
         }
     }
 }
@@ -375,11 +439,26 @@ impl Handler for OpenHandler {
     }
 }
 
+impl Handler for TipHandler {
+    fn draw(&self, view: &Canvas, _dirty: NSRect) {
+        if let Some(n) = self.0.upgrade()
+            && let Some(button) = n.pointed.get()
+        {
+            let bounds = view.bounds();
+            fill_rrect(bounds, 7.0, Rgba(0.2, 0.2, 0.21, 1.0));
+            TIP.draw(
+                n.button_name(button),
+                rect(0.0, 3.5, bounds.size.width, 15.0),
+            );
+        }
+    }
+}
+
 impl Notch {
     pub fn new(mtm: MainThreadMarker, geom: Geom) -> Rc<Notch> {
         let (stage_w, stage_h) = (geom.stage_w(), geom.open_h());
 
-        let panel = Panel::new(mtm, geom.closed_frame((0.0, 0.0)));
+        let panel = Panel::new(mtm, geom.closed_frame(Room::default()));
         panel.setOpaque(false);
         panel.setBackgroundColor(Some(&NSColor::clearColor()));
         panel.setHasShadow(false);
@@ -427,6 +506,8 @@ impl Notch {
 
         let search = text_field(mtm, "Search");
         open.addSubview(&search);
+        let tip = Canvas::new(mtm, rect(0.0, 0.0, 10.0, 22.0));
+        tip.setHidden(true);
 
         let notch = Rc::new(Notch {
             mtm,
@@ -437,17 +518,21 @@ impl Notch {
             mask,
             closed,
             open,
+            tip,
+            tip_timer: RefCell::new(None),
+            pointed: Cell::new(None),
             search,
             search_delegate: OnceCell::new(),
             pages: OnceCell::new(),
             observers: RefCell::new(Vec::new()),
             is_open: Cell::new(false),
             sticky: Cell::new(false),
+            pinned: Cell::new(false),
             page: Cell::new(Page::Clipboard),
             generation: Cell::new(0),
             pending: RefCell::new(None),
             dwell: Cell::new(None),
-            slots: Cell::new((0.0, 0.0)),
+            room: Cell::new(Room::default()),
             menu: RefCell::new(None),
             menu_open: Cell::new(false),
             drag: Cell::new(None),
@@ -464,6 +549,9 @@ impl Notch {
         notch
             .open
             .set_handler(Rc::new(OpenHandler(Rc::downgrade(&notch))));
+        notch
+            .tip
+            .set_handler(Rc::new(TipHandler(Rc::downgrade(&notch))));
 
         let pages = Pages {
             clip: ClipPage::new(mtm, &notch),
@@ -479,6 +567,7 @@ impl Notch {
         notch.open.addSubview(&pages.media.view);
         notch.open.addSubview(&pages.focus.view);
         notch.open.addSubview(&pages.system.view);
+        notch.open.addSubview(&notch.tip);
         let _ = notch.pages.set(pages);
 
         notch.search.setFrame(notch.search_field_frame());
@@ -486,12 +575,15 @@ impl Notch {
         notch.observe_key_status();
         notch.mask.setPath(Some(&notch.target_shape()));
         notch.set_window(notch.target_frame());
-        notch.panel.orderFrontRegardless();
+        if !is_sample() {
+            notch.panel.orderFrontRegardless();
+        }
         notch
     }
 
     pub fn teardown(&self) {
         self.cancel_pending();
+        self.hide_tip();
         let center = NSNotificationCenter::defaultCenter();
         for observer in self.observers.borrow_mut().drain(..) {
             unsafe { center.removeObserver(&*(Retained::as_ptr(&observer) as *const AnyObject)) };
@@ -548,7 +640,7 @@ impl Notch {
         let resigned = RcBlock::new(move |_: NonNull<NSNotification>| {
             if let Some(n) = weak.upgrade() {
                 // Clicking another app while the panel has focus dismisses it.
-                if n.is_open.get() && n.sticky.get() && !n.menu_open.get() {
+                if n.is_open.get() && n.sticky.get() && !n.menu_open.get() && !n.pinned.get() {
                     n.close();
                 }
             }
@@ -589,7 +681,7 @@ impl Notch {
         if self.is_open.get() {
             self.geom.open_frame()
         } else {
-            self.geom.closed_frame(self.slots.get())
+            self.geom.closed_frame(self.room.get())
         }
     }
 
@@ -605,13 +697,17 @@ impl Notch {
                 RADIUS_OPEN,
             )
         } else {
-            let (left, right) = self.slots.get();
+            let room = self.room.get();
             shape_path(
                 g.open_h(),
-                mid - g.notch_w / 2.0 - left,
-                mid + g.notch_w / 2.0 + right,
-                g.notch_h,
-                RADIUS_CLOSED,
+                mid - g.notch_w / 2.0 - room.left,
+                mid + g.notch_w / 2.0 + room.right,
+                g.notch_h + room.below,
+                if room.below > 0.0 {
+                    RADIUS_CARD
+                } else {
+                    RADIUS_CLOSED
+                },
             )
         }
     }
@@ -677,11 +773,18 @@ impl Notch {
             }
             if self.aside.get() {
                 self.panel.orderOut(None);
-            } else if self.panel.isKeyWindow() {
-                // A borderless panel only gives up key status by leaving the screen.
-                self.panel.orderOut(None);
-                self.panel.orderFrontRegardless();
+            } else {
+                self.give_keyboard_back();
             }
+        }
+    }
+
+    fn give_keyboard_back(&self) {
+        if self.panel.isKeyWindow() {
+            self.sticky.set(false);
+            // A borderless panel only gives up key status by leaving the screen.
+            self.panel.orderOut(None);
+            self.panel.orderFrontRegardless();
         }
     }
 
@@ -734,6 +837,8 @@ impl Notch {
     pub fn close(self: &Rc<Self>) {
         self.cancel_pending();
         self.stop_pointer_check();
+        self.point_at(None);
+        self.pinned.set(false);
         if !self.is_open.replace(false) {
             return;
         }
@@ -759,41 +864,137 @@ impl Notch {
         self.sync_page();
     }
 
-    /// Closes the panel if it has the keyboard, for the Command-V that follows a copy. Returns
+    /// Closes the panel after someone chose something in it. A pinned one stays, and only gives
+    /// the keyboard back.
+    pub fn finish(self: &Rc<Self>) {
+        if self.pinned.get() {
+            self.give_keyboard_back();
+        } else {
+            self.close();
+        }
+    }
+
+    /// Whether the panel is pinned while another app has the keyboard.
+    pub fn stands_by(&self) -> bool {
+        self.pinned.get() && !self.panel.isKeyWindow()
+    }
+
+    /// Gives the keyboard back if the panel has it, for the Command-V that follows a copy. Returns
     /// whether it did.
     pub fn return_keyboard(self: &Rc<Self>) -> bool {
         let has_keyboard = self.panel.isKeyWindow();
         if has_keyboard {
-            self.close();
+            self.finish();
         }
         has_keyboard
     }
 
-    /// Closes the panel and sends the paste keystroke to the app the user was working in.
+    /// Sends the paste keystroke to the app the user was working in.
     pub fn dismiss_for_paste(self: &Rc<Self>) {
-        self.close();
+        self.finish();
         clipboard::paste_soon();
     }
 
-    /// The live activity changed, so the closed notch grows or shrinks to fit it.
-    pub fn activity_changed(self: &Rc<Self>) {
-        let slots = match app().activities.current() {
-            Some(a) if a.level.is_some() => (ICON_SLOT, GAUGE_SLOT),
-            Some(a) if a.label.is_empty() => (ICON_SLOT, 0.0),
-            Some(a) => (ICON_SLOT, LABEL.width(&a.label) + 18.0),
-            None => (0.0, 0.0),
-        };
+    /// The live activity changed, so the closed notch grows or shrinks to fit it. Without cards it
+    /// shows the label beside the notch.
+    pub fn activity_changed(self: &Rc<Self>, cards: bool) {
+        let room = app()
+            .activities
+            .current()
+            .map_or(Room::default(), |a| self.room_for(&a, cards));
+        // The view is as tall as what it shows, because its size costs memory.
+        let height = self.geom.notch_h + room.below;
+        self.closed.setFrame(rect(
+            0.0,
+            self.geom.open_h() - height,
+            self.geom.stage_w(),
+            height,
+        ));
         self.closed.setNeedsDisplay(true);
-        if slots != self.slots.replace(slots) && !self.is_open.get() {
+        if room != self.room.replace(room) && !self.is_open.get() {
+            if room.below > 0.0 {
+                // A pointer that was about to open the panel gets to see the card first.
+                self.cancel_pending();
+            }
             self.morph(0.3, EASE_OUT);
         }
+    }
+
+    fn room_for(&self, activity: &Activity, cards: bool) -> Room {
+        if let Some(card) = activity.shown_card().filter(|_| cards) {
+            let side = ((card.width() - self.geom.notch_w) / 2.0).max(0.0);
+            return Room {
+                left: side,
+                right: side,
+                below: CARD_H,
+            };
+        }
+        let right = if activity.level.is_some() {
+            GAUGE_SLOT
+        } else if activity.label.is_empty() {
+            0.0
+        } else {
+            LABEL.width(&activity.label) + 18.0
+        };
+        Room {
+            left: ICON_SLOT,
+            right,
+            below: 0.0,
+        }
+    }
+
+    /// Frame of the card in the view of the closed notch.
+    fn card_frame(&self) -> NSRect {
+        let room = self.room.get();
+        let width = room.left + self.geom.notch_w + room.right;
+        rect(
+            (self.geom.stage_w() - width) / 2.0,
+            self.geom.notch_h,
+            width,
+            room.below,
+        )
+    }
+
+    /// Whether the pointer is on a card that hangs from the notch.
+    pub fn is_card_pointed_at(&self) -> bool {
+        let room = self.room.get();
+        !self.is_open.get() && room.below > 0.0 && is_pointer_over(self.geom.closed_shape(room))
+    }
+
+    /// Presses the button of a card, or opens the page that tells more about what the notch shows.
+    fn closed_click(self: &Rc<Self>, p: NSPoint) {
+        let activities = &app().activities;
+        let (page, act) = (activities.page(true), self.card_button_at(p));
+        activities.dismiss_card();
+        if let Some(act) = act {
+            act.run();
+            return;
+        }
+        if let Some(page) = page {
+            self.set_page(page);
+        }
+        self.open(false);
+    }
+
+    fn card_button_at(&self, p: NSPoint) -> Option<Act> {
+        if self.room.get().below == 0.0 {
+            return None;
+        }
+        let activity = app().activities.current()?;
+        let card = activity.shown_card()?;
+        let button = card.button_rect(self.card_frame())?;
+        contains(button, p).then_some(card.button?.1)
     }
 
     fn draw_activity(&self) {
         let Some(activity) = app().activities.current() else {
             return;
         };
-        let (left, right) = self.slots.get();
+        let Room { left, right, below } = self.room.get();
+        if let Some(card) = activity.shown_card().filter(|_| below > 0.0) {
+            card.draw(activity.icon, activity.tint, self.card_frame());
+            return;
+        }
         let (mid, h) = (self.geom.stage_w() / 2.0, self.geom.notch_h);
         let notch_left = mid - self.geom.notch_w / 2.0;
         draw_symbol(
@@ -863,7 +1064,7 @@ impl Notch {
         }
         if inside {
             self.pointer_moved();
-        } else if self.is_open.get() && !self.sticky.get() {
+        } else if self.is_open.get() && !self.sticky.get() && !self.pinned.get() {
             let weak = Rc::downgrade(self);
             *self.pending.borrow_mut() = Some(after(0.35, move || {
                 if let Some(n) = weak.upgrade()
@@ -881,7 +1082,9 @@ impl Notch {
         if self.is_open.get() || self.drag_held.get() || !settings::get(Flag::HoverOpen) {
             return;
         }
-        if !is_pointer_over(self.geom.closed_shape(self.slots.get())) {
+        // On a card the pointer is on its way to the button.
+        let room = self.room.get();
+        if room.below > 0.0 || !is_pointer_over(self.geom.closed_shape(room)) {
             self.cancel_pending();
             return;
         }
@@ -893,8 +1096,12 @@ impl Notch {
         self.cancel_pending();
         self.dwell.set(Some(p));
         let weak = Rc::downgrade(self);
-        *self.pending.borrow_mut() = Some(after(HOVER_DWELL, move || {
+        let delay = settings::number(Number::HoverDelay) as f64 / 1000.0;
+        *self.pending.borrow_mut() = Some(after(delay, move || {
             if let Some(n) = weak.upgrade() {
+                if let Some(page) = app().activities.page(false) {
+                    n.set_page(page);
+                }
                 n.open(false);
             }
         }));
@@ -958,7 +1165,7 @@ impl Notch {
 
     /// Closes the panel once the pointer has left it. A drag delivers no hover events.
     pub fn close_if_pointer_left(self: &Rc<Self>) {
-        if !is_pointer_over(self.panel.frame()) {
+        if !self.pinned.get() && !is_pointer_over(self.panel.frame()) {
             self.close();
         }
     }
@@ -1001,7 +1208,9 @@ impl Notch {
             Page::Shelf => pages.shelf.reload(),
             Page::Agents => pages.agents.reload(),
             Page::Media => {
-                app().media.refresh();
+                if !is_sample() {
+                    app().media.refresh();
+                }
                 pages.media.view.setNeedsDisplay(true);
             }
             Page::Focus => pages.focus.reload(),
@@ -1085,39 +1294,62 @@ impl Notch {
     pub fn snapshot(self: &Rc<Self>, path: &str) {
         let was_open = self.is_open.replace(true);
         self.sync_page();
-        let bounds = self.open.bounds();
         let (hidden, alpha) = (self.open.isHidden(), self.open.alphaValue());
         self.open.setHidden(false);
         self.open.setAlphaValue(1.0);
-        let cache = self.open.bitmapImageRepForCachingDisplayInRect(bounds);
-        if let Some(cache) = &cache {
-            self.open.cacheDisplayInRect_toBitmapImageRep(bounds, cache);
-        }
+        // The black background belongs to a layer, so it is painted here under the drawing.
+        images::view_png(path, &self.open, Rgba::BLACK);
         self.open.setHidden(hidden);
         self.open.setAlphaValue(alpha);
         self.is_open.set(was_open);
         self.sync_page();
-        let Some(cache) = cache else { return };
-        let (w, h) = (cache.pixelsWide(), cache.pixelsHigh());
-        // The black background belongs to a layer, so it is painted here under the cached drawing.
-        let rep = images::render(w, h, || {
-            let whole = rect(0.0, 0.0, w as f64, h as f64);
-            Rgba::BLACK.ns().setFill();
-            NSBezierPath::fillRect(whole);
-            unsafe {
-                cache.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
-                    whole,
-                    NSRect::ZERO,
-                    NSCompositingOperation::SourceOver,
-                    1.0,
-                    false,
-                    None,
+    }
+
+    /// Shows the name of a button as if the pointer rested on it.
+    #[cfg(feature = "render")]
+    pub fn show_name(&self, button: Button) {
+        self.pointed.set(Some(button));
+        self.show_tip();
+    }
+
+    /// Writes a picture of the closed notch in front of a plain background.
+    pub fn snapshot_closed(&self, path: &str) {
+        const MARGIN: f64 = 16.0;
+        let bounds = self.closed.bounds();
+        let Some(cache) = self.closed.bitmapImageRepForCachingDisplayInRect(bounds) else {
+            return;
+        };
+        self.closed
+            .cacheDisplayInRect_toBitmapImageRep(bounds, &cache);
+        let scale = cache.pixelsWide() as f64 / bounds.size.width;
+        let height = bounds.size.height + MARGIN;
+        // The outline counts from the bottom of the stage, and both hang from the top.
+        let place = NSAffineTransform::initWithTransform(
+            NSAffineTransform::alloc(),
+            &NSAffineTransform::new(),
+        );
+        place.scaleBy(scale);
+        place.translateXBy_yBy(0.0, height - self.geom.open_h());
+        let shape = NSBezierPath::bezierPathWithCGPath(&self.target_shape());
+        shape.transformUsingAffineTransform(&place);
+        images::write_png(
+            path,
+            cache.pixelsWide(),
+            (height * scale) as isize,
+            |whole| {
+                Rgba(0.4, 0.5, 0.68, 1.0).ns().setFill();
+                NSBezierPath::fillRect(whole);
+                Rgba::BLACK.ns().setFill();
+                shape.fill();
+                let top = rect(
+                    0.0,
+                    MARGIN * scale,
+                    whole.size.width,
+                    bounds.size.height * scale,
                 );
-            }
-        });
-        if let Some(png) = rep.and_then(|rep| images::png_data(&rep)) {
-            png.writeToFile_atomically(&ns(path), true);
-        }
+                images::draw_over(&cache, top);
+            },
+        );
     }
 
     fn search_command(self: &Rc<Self>, selector: Sel) -> bool {
@@ -1152,27 +1384,97 @@ impl Notch {
         false
     }
 
-    fn bar(&self) -> Bar {
+    fn button_rect(&self, button: Button) -> NSRect {
         let cy = self.geom.strip_h() / 2.0;
-        let tab = |i: usize| rect(12.0 + i as f64 * 34.0, cy - 12.0, 30.0, 24.0);
+        let from_right = |i: f64| rect(OPEN_W - 38.0 - i * 30.0, cy - 12.0, 26.0, 24.0);
+        match button {
+            Button::Tab(page) => rect(12.0 + page as u8 as f64 * 34.0, cy - 12.0, 30.0, 24.0),
+            Button::Pause => from_right(2.0),
+            Button::Pin => from_right(1.0),
+            Button::More => from_right(0.0),
+        }
+    }
+
+    fn button_at(&self, p: NSPoint) -> Option<Button> {
+        Page::ALL
+            .map(Button::Tab)
+            .into_iter()
+            .chain([Button::Pause, Button::Pin, Button::More])
+            .find(|button| self.is_open.get() && contains(self.button_rect(*button), p))
+    }
+
+    fn button_name(&self, button: Button) -> &'static str {
+        match button {
+            Button::Tab(page) => page.title(),
+            Button::Pause if settings::get(Flag::Paused) => "Resume Capture",
+            Button::Pause => "Pause Capture",
+            Button::Pin if self.pinned.get() => "Unpin",
+            Button::Pin => "Keep Open",
+            Button::More => "More",
+        }
+    }
+
+    /// The pointer is on a button of the bar, or on none. The name of the button appears after a
+    /// moment, or at once if another one is showing.
+    fn point_at(self: &Rc<Self>, button: Option<Button>) {
+        if button == self.pointed.replace(button) {
+            return;
+        }
+        self.open.setNeedsDisplay(true);
+        let was_showing = !self.tip.isHidden();
+        self.hide_tip();
+        if button.is_none() {
+            return;
+        }
+        if was_showing {
+            self.show_tip();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        *self.tip_timer.borrow_mut() = Some(after(TIP_DWELL, move || {
+            if let Some(n) = weak.upgrade() {
+                n.show_tip();
+            }
+        }));
+    }
+
+    fn show_tip(&self) {
+        let Some(button) = self.pointed.get().filter(|_| !self.menu_open.get()) else {
+            return;
+        };
+        let r = self.button_rect(button);
+        let w = TIP.width(self.button_name(button)) + 18.0;
+        let x = r.origin.x + (r.size.width - w) / 2.0;
+        self.tip.setFrame(rect(
+            x.clamp(6.0, OPEN_W - 6.0 - w),
+            self.geom.strip_h() + 2.0,
+            w,
+            22.0,
+        ));
+        self.tip.setNeedsDisplay(true);
+        self.tip.setHidden(false);
+    }
+
+    fn hide_tip(&self) {
+        self.tip.setHidden(true);
+        if let Some(timer) = self.tip_timer.borrow_mut().take() {
+            timer.invalidate();
+        }
+    }
+
+    fn search_box(&self) -> NSRect {
         // The camera housing hides the middle of the bar, so nothing is placed there.
-        let search_x = if self.geom.has_notch {
+        let x = if self.geom.has_notch {
             OPEN_W / 2.0 + self.geom.notch_w / 2.0 + 10.0
         } else {
             OPEN_W / 2.0 + 100.0
         };
-        let more = rect(OPEN_W - 12.0 - 26.0, cy - 12.0, 26.0, 24.0);
-        let pause = rect(more.origin.x - 30.0, cy - 12.0, 26.0, 24.0);
-        Bar {
-            tabs: std::array::from_fn(tab),
-            search: rect(search_x, cy - 12.0, pause.origin.x - 8.0 - search_x, 24.0),
-            pause,
-            more,
-        }
+        let pause = self.button_rect(Button::Pause);
+        rect(x, pause.origin.y, pause.origin.x - 8.0 - x, 24.0)
     }
 
     fn search_field_frame(&self) -> NSRect {
-        let s = self.bar().search;
+        let s = self.search_box();
         rect(
             s.origin.x + 22.0,
             s.origin.y + 4.0,
@@ -1182,22 +1484,23 @@ impl Notch {
     }
 
     fn draw_bar(&self) {
-        let bar = self.bar();
-        for (i, (page, icon)) in PAGES.iter().enumerate() {
-            let selected = *page == self.page.get();
+        // The button under the pointer is a little brighter than the others.
+        let faint = |button| {
+            let pointed = self.pointed.get() == Some(button);
+            Rgba::white(if pointed { 0.85 } else { 0.5 })
+        };
+        for page in Page::ALL {
+            let (button, selected) = (Button::Tab(page), page == self.page.get());
+            let r = self.button_rect(button);
             if selected {
-                fill_rrect(bar.tabs[i], 7.0, Rgba::white(0.16));
+                fill_rrect(r, 7.0, Rgba::white(0.16));
             }
-            draw_symbol(
-                icon,
-                12.5,
-                Rgba::white(if selected { 1.0 } else { 0.5 }),
-                bar.tabs[i],
-            );
+            let color = if selected { Rgba::WHITE } else { faint(button) };
+            draw_symbol(page.icon(), 12.5, color, r);
         }
         if self.page.get() == Page::Clipboard {
-            fill_rrect(bar.search, 7.0, Rgba::white(0.09));
-            let s = bar.search;
+            let s = self.search_box();
+            fill_rrect(s, 7.0, Rgba::white(0.09));
             draw_symbol(
                 "magnifyingglass",
                 11.0,
@@ -1208,29 +1511,42 @@ impl Notch {
         let (icon, color) = if settings::get(Flag::Paused) {
             ("play.fill", crate::activity::ORANGE)
         } else {
-            ("pause.fill", Rgba::white(0.5))
+            ("pause.fill", faint(Button::Pause))
         };
-        draw_symbol(icon, 11.0, color, bar.pause);
-        draw_symbol("ellipsis", 12.0, Rgba::white(0.5), bar.more);
+        draw_symbol(icon, 11.0, color, self.button_rect(Button::Pause));
+        let (icon, color) = if self.pinned.get() {
+            ("pin.fill", Rgba::WHITE)
+        } else {
+            ("pin", faint(Button::Pin))
+        };
+        draw_symbol(icon, 11.5, color, self.button_rect(Button::Pin));
+        let more = self.button_rect(Button::More);
+        draw_symbol("ellipsis", 12.0, faint(Button::More), more);
     }
 
     fn bar_click(self: &Rc<Self>, p: NSPoint) {
-        let bar = self.bar();
-        for (i, (page, _)) in PAGES.iter().enumerate() {
-            if contains(bar.tabs[i], p) {
-                self.set_page(*page);
-                return;
+        let Some(button) = self.button_at(p) else {
+            return;
+        };
+        self.hide_tip();
+        match button {
+            Button::Tab(page) => self.set_page(page),
+            Button::Pause => {
+                settings::set(Flag::Paused, !settings::get(Flag::Paused));
+                app().settings_changed();
             }
-        }
-        if contains(bar.pause, p) {
-            settings::set(Flag::Paused, !settings::get(Flag::Paused));
-            app().settings_changed();
-        } else if contains(bar.more, p) {
-            let menu = status::build_menu(self.mtm);
-            // Any higher and macOS cuts the top of the menu off at the menu bar.
-            let below = NSPoint::new(bar.more.origin.x, self.geom.strip_h() + 4.0);
-            self.track_menu(|| menu.popup_at(below, &self.open));
-            *self.menu.borrow_mut() = Some(menu);
+            Button::Pin => {
+                self.pinned.set(!self.pinned.get());
+                self.open.setNeedsDisplay(true);
+            }
+            Button::More => {
+                let menu = status::build_menu(self.mtm);
+                // Any higher and macOS cuts the top of the menu off at the menu bar.
+                let x = self.button_rect(Button::More).origin.x;
+                let below = NSPoint::new(x, self.geom.strip_h() + 4.0);
+                self.track_menu(|| menu.popup_at(below, &self.open));
+                *self.menu.borrow_mut() = Some(menu);
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Several features of LiteNotch were written after studying Oyenza Studio 0.2.33, https://github.com/lucacadalora/oyenza-studio, which is under the MIT License. They are the rules of the focus timer, the to-do list and the shelf, the detection of full-screen apps, the rest while the Mac is locked, the reading of plan limits that Codex logs, the notices about volume and headphones, and the page with the state of the Mac. Its name, logo and cat are not part of that license and are not used here.
+Several features of LiteNotch were written after studying Oyenza Studio 0.2.33, https://github.com/lucacadalora/oyenza-studio, which is under the MIT License. They are the rules of the focus timer, the to-do list and the shelf, the detection of full-screen apps, the rest while the Mac is locked, the reading of plan limits that Codex logs, the notices about volume and headphones, the page with the state of the Mac, the cards with a button below the notch, the names of buttons, the pin, the settings window, the pictures drawn from made-up data, and the weight budget. Its name, logo and cat are not part of that license and are not used here.
 
 ```
 MIT License

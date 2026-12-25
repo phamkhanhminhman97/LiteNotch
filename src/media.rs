@@ -18,7 +18,7 @@ use crate::draw::{
     Rgba, Text, Weight, contains, draw_image, draw_image_fill, draw_symbol, fill_circle,
     fill_rrect, rect,
 };
-use crate::notch::{BODY_H, Notch, OPEN_W};
+use crate::notch::{BODY_H, Notch, OPEN_W, Page};
 use crate::objc::{Canvas, Handler, after, ns, on_distributed, timer};
 use crate::settings::{self, Flag};
 
@@ -28,10 +28,10 @@ const PINK: Rgba = Rgba(1.0, 0.33, 0.52, 1.0);
 
 #[derive(Default)]
 pub struct Media {
-    now: RefCell<Option<NowPlaying>>,
-    artwork: RefCell<Option<Retained<NSImage>>>,
+    pub(crate) now: RefCell<Option<NowPlaying>>,
+    pub(crate) artwork: RefCell<Option<Retained<NSImage>>>,
     artwork_hash: Cell<i64>,
-    fetched_at: Cell<f64>,
+    pub(crate) fetched_at: Cell<f64>,
     busy: Cell<bool>,
     ticker: RefCell<Option<Retained<NSTimer>>>,
     ticks: Cell<u32>,
@@ -147,9 +147,8 @@ impl Media {
         if is_new {
             *self.last_title.borrow_mut() = np.title.clone();
             if settings::get(Flag::MusicActivity) {
-                app()
-                    .activities
-                    .flash(Activity::new("music.note", PINK, short(&np.title, 22)), 3.0);
+                let song = Activity::new("music.note", PINK, short(&np.title, 22));
+                app().activities.flash(song.on(Page::Media), 3.0);
             }
         }
         if self.ticker.borrow().is_some() {

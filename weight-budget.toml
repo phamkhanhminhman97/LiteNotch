@@ -1,0 +1,6 @@
+# The most that LiteNotch may use a few seconds after launch, with the notch closed.
+# scripts/dev/weigh.sh checks it. Raise a limit only with a reason in CHANGELOG.md.
+app_mb = 2.0
+cpu_percent = 0.25
+wakeups_per_second = 3.0
+memory_mb = 22.0

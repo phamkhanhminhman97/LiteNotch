@@ -1,4 +1,4 @@
-//! The menu bar item and the settings menu, which the open panel also shows.
+//! The menu bar item and its menu, which the open panel also shows, and the login item.
 
 use std::cell::RefCell;
 
@@ -11,14 +11,15 @@ use objc2_app_kit::{
     NSCompositingOperation, NSGraphicsContext, NSImage, NSStatusBar, NSStatusItem,
     NSVariableStatusItemLength, NSWorkspace,
 };
-use objc2_foundation::{NSBundle, NSRect, NSSize};
+use objc2_foundation::{NSBundle, NSError, NSRect, NSSize};
 
 use crate::app::app;
-use crate::clipboard;
 use crate::draw::{Rgba, fill_rrect, rect};
+use crate::hotkey;
 use crate::menu::Menu;
 use crate::objc::{Target, ns};
 use crate::settings::{self, Flag};
+use crate::settings_window;
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
@@ -32,7 +33,11 @@ pub struct StatusItem {
 impl StatusItem {
     pub fn new(mtm: MainThreadMarker) -> StatusItem {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
-        let target = Target::new(mtm, || app().status.show_menu());
+        let target = Target::new(mtm, || {
+            if let Some(status) = &app().status {
+                status.show_menu();
+            }
+        });
         if let Some(button) = item.button(mtm) {
             button.setImage(Some(&menu_bar_icon()));
             unsafe {
@@ -82,82 +87,22 @@ fn menu_bar_icon() -> Retained<NSImage> {
     image
 }
 
-fn flip(flag: Flag) {
-    settings::set(flag, !settings::get(flag));
-    app().settings_changed();
-}
-
 pub fn build_menu(mtm: MainThreadMarker) -> Menu {
     let mut menu = Menu::new(mtm);
-    let default_hotkey =
-        (settings::hotkey_code(), settings::hotkey_modifiers()) == settings::DEFAULT_HOTKEY;
-    let open = if default_hotkey {
-        "Open Clipboard          \u{2318}\u{21e7}V"
+    let open = if app().hotkey.is_registered() {
+        let shortcut = hotkey::name(settings::hotkey());
+        format!("Open Clipboard          {shortcut}")
     } else {
-        "Open Clipboard"
+        "Open Clipboard".to_string()
     };
-    menu.item(open, || app().hotkey_pressed());
-    menu.separator();
-    menu.toggle(
-        "Pause Clipboard Capture",
-        settings::get(Flag::Paused),
-        || flip(Flag::Paused),
-    );
-    let pasting = settings::get(Flag::PasteOnClick) && clipboard::can_paste();
-    menu.toggle("Paste on Click", pasting, || {
-        if clipboard::can_paste() {
-            flip(Flag::PasteOnClick);
-        } else {
-            // Sending the paste keystroke needs the Accessibility permission.
-            settings::set(Flag::PasteOnClick, true);
-            clipboard::request_paste_permission();
-        }
+    menu.item(&open, || app().hotkey_pressed());
+    let paused = settings::get(Flag::Paused);
+    menu.toggle("Pause Clipboard Capture", paused, move || {
+        settings_window::turn(Flag::Paused, !paused);
     });
-    menu.toggle("Open on Hover", settings::get(Flag::HoverOpen), || {
-        flip(Flag::HoverOpen)
-    });
-    menu.toggle(
-        "Show on All Displays",
-        settings::get(Flag::AllDisplays),
-        || {
-            flip(Flag::AllDisplays);
-            app().rebuild_notches();
-        },
-    );
-    menu.toggle(
-        "Hide in Full-Screen Apps",
-        settings::get(Flag::HideInFullScreen),
-        || {
-            flip(Flag::HideInFullScreen);
-            app().check_full_screen();
-        },
-    );
-    menu.toggle("Focus Timer Sound", settings::get(Flag::FocusSound), || {
-        flip(Flag::FocusSound)
-    });
-
-    let mut activities = Menu::new(mtm);
-    for (title, flag) in [
-        ("Caps Lock", Flag::CapsLock),
-        ("Volume", Flag::VolumeActivity),
-        ("Headphones and Sound Output", Flag::OutputActivity),
-        ("Brightness", Flag::BrightnessActivity),
-        ("Battery and Charging", Flag::Battery),
-        ("Copy Confirmation", Flag::CopyFeedback),
-        ("Agent Sessions", Flag::AgentActivity),
-        ("AI Plan Limits", Flag::LimitActivity),
-        ("Now Playing", Flag::MusicActivity),
-        ("Focus Timer", Flag::FocusActivity),
-    ] {
-        activities.toggle(title, settings::get(flag), move || flip(flag));
-    }
-    menu.submenu("Live Activities", activities);
-    menu.separator();
     menu.item("Clear History\u{2026}", || clear_history(app().mtm));
-    match login_item_enabled() {
-        Some(enabled) => menu.toggle("Launch at Login", enabled, move || set_login_item(!enabled)),
-        None => menu.note("Launch at Login (needs the app bundle)"),
-    }
+    menu.separator();
+    menu.item("Settings\u{2026}", || app().settings_window.show());
     menu.separator();
     menu.item("Quit LiteNotch", || {
         NSApplication::sharedApplication(app().mtm).terminate(None)
@@ -165,7 +110,7 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
     menu
 }
 
-fn clear_history(mtm: MainThreadMarker) {
+pub fn clear_history(mtm: MainThreadMarker) {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns("Clear clipboard history?"));
     alert.setInformativeText(&ns(
@@ -197,7 +142,7 @@ fn login_service() -> Option<Retained<AnyObject>> {
 }
 
 /// None when the binary runs outside an app bundle, where a login item cannot be registered.
-fn login_item_enabled() -> Option<bool> {
+pub fn login_item_enabled() -> Option<bool> {
     let service = login_service()?;
     Some(login_status(&service) == LOGIN_ENABLED)
 }
@@ -210,16 +155,16 @@ fn login_status(service: &AnyObject) -> isize {
     unsafe { msg_send![service, status] }
 }
 
-fn set_login_item(enabled: bool) {
+pub fn set_login_item(enabled: bool) {
     let Some(service) = login_service() else {
         return;
     };
-    let error: *mut *mut AnyObject = std::ptr::null_mut();
-    let _: bool = unsafe {
+    let mut error: *mut NSError = std::ptr::null_mut();
+    let done: bool = unsafe {
         if enabled {
-            msg_send![&*service, registerAndReturnError: error]
+            msg_send![&*service, registerAndReturnError: &mut error]
         } else {
-            msg_send![&*service, unregisterAndReturnError: error]
+            msg_send![&*service, unregisterAndReturnError: &mut error]
         }
     };
     // Someone who once switched the item off in System Settings has to allow it there again.
@@ -228,5 +173,11 @@ fn set_login_item(enabled: bool) {
         && let Some(class) = AnyClass::get(c"SMAppService")
     {
         let _: () = unsafe { msg_send![class, openSystemSettingsLoginItems] };
+    } else if !done {
+        let reason = unsafe { error.as_ref() }.map(|e| e.localizedDescription());
+        let alert = NSAlert::new(app().mtm);
+        alert.setMessageText(&ns("The login item could not be changed"));
+        alert.setInformativeText(&reason.unwrap_or_default());
+        alert.runModal();
     }
 }

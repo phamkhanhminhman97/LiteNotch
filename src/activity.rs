@@ -1,4 +1,5 @@
-//! What the closed notch shows on its sides: a brief message or a standing indicator.
+//! What the closed notch shows: a brief message, on its sides or as a card below it, or a standing
+//! indicator.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -9,7 +10,9 @@ use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
 use objc2_foundation::NSTimer;
 
 use crate::app::{app, now};
+use crate::card::Card;
 use crate::draw::{Rgba, Text, Weight};
+use crate::notch::Page;
 use crate::objc::after;
 use crate::settings::{self, Flag};
 
@@ -21,6 +24,8 @@ pub const LABEL: Text = Text::new(11.5, Rgba::white(0.92))
     .tabular();
 /// How much longer an alert stays when it could not be seen.
 const UNSEEN_SECONDS: f64 = 3.0;
+/// The longest that a pointer on a card keeps it there.
+const HOLD_SECONDS: f64 = 30.0;
 /// News older than this is not worth showing to someone who comes back.
 pub const STALE_SECONDS: f64 = 300.0;
 
@@ -41,6 +46,10 @@ pub struct Activity {
     pub label: String,
     /// Draws a bar filled to this share, from 0 to 1, in front of the label.
     pub level: Option<f64>,
+    /// Where the panel tells more about it.
+    pub page: Option<Page>,
+    /// Takes the place of the label while cards are switched on.
+    pub card: Option<Card>,
 }
 
 impl Activity {
@@ -50,6 +59,8 @@ impl Activity {
             tint,
             label: label.into(),
             level: None,
+            page: None,
+            card: None,
         }
     }
 
@@ -59,6 +70,25 @@ impl Activity {
             level: Some(level),
             ..Activity::new(icon, Rgba::WHITE, label)
         }
+    }
+
+    pub fn on(self, page: Page) -> Activity {
+        Activity {
+            page: Some(page),
+            ..self
+        }
+    }
+
+    pub fn with(self, card: Card) -> Activity {
+        Activity {
+            card: Some(card),
+            ..self
+        }
+    }
+
+    /// The card, unless cards are switched off.
+    pub fn shown_card(&self) -> Option<&Card> {
+        self.card.as_ref().filter(|_| settings::get(Flag::Cards))
     }
 }
 
@@ -79,6 +109,33 @@ impl Activities {
             .borrow()
             .clone()
             .or_else(|| self.standing.borrow().iter().flatten().next().cloned())
+    }
+
+    /// The page that belongs to what the notch shows. A click asks for it. A pointer that only
+    /// rests on the notch opens the page used last, unless there is news or an agent waits.
+    pub fn page(&self, clicked: bool) -> Option<Page> {
+        if let Some(brief) = &*self.brief.borrow() {
+            return brief.page;
+        }
+        let standing = self.standing.borrow();
+        let shown = standing.iter().flatten().next()?;
+        let waits = standing[Standing::AgentWaiting as usize].is_some();
+        shown.page.filter(|_| clicked || waits)
+    }
+
+    /// Takes a card away that someone acted on.
+    pub fn dismiss_card(&self) {
+        let has_card = self
+            .brief
+            .borrow()
+            .as_ref()
+            .is_some_and(|a| a.shown_card().is_some());
+        if has_card {
+            if let Some(timer) = self.timer.borrow_mut().take() {
+                timer.invalidate();
+            }
+            self.clear();
+        }
     }
 
     /// Shows a passing activity for a few seconds, unless an alert is showing.
@@ -118,6 +175,15 @@ impl Activities {
             self.expire_in(UNSEEN_SECONDS);
             return;
         }
+        // Someone who points at a card is about to click it.
+        if now() - self.shown_at.get() < HOLD_SECONDS && app().is_card_pointed_at() {
+            self.expire_in(1.0);
+            return;
+        }
+        self.clear();
+    }
+
+    fn clear(&self) {
         *self.brief.borrow_mut() = None;
         self.alerting.set(false);
         app().activity_changed();
@@ -193,6 +259,20 @@ mod tests {
         assert_eq!(label().as_deref(), Some("25m"));
         set(Standing::AgentWaiting, "waiting");
         assert_eq!(label().as_deref(), Some("waiting"));
+    }
+
+    #[test]
+    fn opens_the_page_of_what_it_shows() {
+        let activities = Activities::default();
+        let sample = |page| Some(Activity::new("timer", Rgba::WHITE, "").on(page));
+        assert_eq!(activities.page(true), None);
+        activities.standing.borrow_mut()[Standing::Focus as usize] = sample(Page::Focus);
+        assert_eq!(activities.page(true), Some(Page::Focus));
+        assert_eq!(activities.page(false), None);
+        activities.standing.borrow_mut()[Standing::AgentWaiting as usize] = sample(Page::Agents);
+        assert_eq!(activities.page(false), Some(Page::Agents));
+        *activities.brief.borrow_mut() = sample(Page::Clipboard);
+        assert_eq!(activities.page(false), Some(Page::Clipboard));
     }
 
     #[test]

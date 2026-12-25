@@ -52,12 +52,6 @@ impl Menu {
         }
     }
 
-    /// A greyed-out line of text.
-    pub fn note(&mut self, title: &str) {
-        let item = self.item(title, || {});
-        item.setEnabled(false);
-    }
-
     pub fn separator(&mut self) {
         self.menu.addItem(&NSMenuItem::separatorItem(self.mtm));
     }

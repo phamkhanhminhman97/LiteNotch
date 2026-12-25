@@ -1,5 +1,6 @@
-//! Measures CPU time, wakeups and memory of processes over an interval: usage <seconds> <pid>...
-//! The numbers in the README come from this tool.
+//! Measures CPU time, wakeups and memory of processes over an interval:
+//! usage [--budget <file>] <seconds> <pid>...
+//! The numbers in the README come from this tool. With a budget it fails when a process uses more.
 
 use std::ffi::c_int;
 use std::time::Duration;
@@ -28,8 +29,24 @@ fn read(pid: c_int) -> Option<[u64; 64]> {
     (unsafe { proc_pid_rusage(pid, RUSAGE_INFO_V4, &mut words) } == 0).then_some(words)
 }
 
+/// Reads the limits for CPU, wakeups and memory from lines such as "cpu_percent = 0.25".
+fn limits(path: &str) -> [f64; 3] {
+    let text = std::fs::read_to_string(path).expect("a budget file");
+    ["cpu_percent", "wakeups_per_second", "memory_mb"].map(|key| {
+        text.lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(name, _)| name.trim() == key)
+            .and_then(|(_, value)| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("no {key} in {path}"))
+    })
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let budget = args.next_if(|arg| arg == "--budget").map(|_| {
+        let path = args.next().expect("a budget file");
+        limits(&path)
+    });
     let seconds: f64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(60.0);
     let pids: Vec<c_int> = args.filter_map(|s| s.parse().ok()).collect();
     let mut timebase = Timebase { numer: 1, denom: 1 };
@@ -40,9 +57,11 @@ fn main() {
 
     let before: Vec<_> = pids.iter().map(|pid| read(*pid)).collect();
     std::thread::sleep(Duration::from_secs_f64(seconds));
+    let mut within = true;
     for (pid, start) in pids.iter().zip(before) {
         let (Some(a), Some(b)) = (start, read(*pid)) else {
             println!("pid {pid}: not running");
+            within = false;
             continue;
         };
         let cpu = ms(b[USER_TIME] + b[SYSTEM_TIME]) - ms(a[USER_TIME] + a[SYSTEM_TIME]);
@@ -54,5 +73,24 @@ fn main() {
             wakeups as f64 / seconds,
             b[FOOTPRINT] as f64 / 1_048_576.0
         );
+        let used = [
+            cpu / (seconds * 10.0),
+            wakeups as f64 / seconds,
+            b[FOOTPRINT] as f64 / 1_048_576.0,
+        ];
+        for (limit, (used, name)) in budget
+            .into_iter()
+            .flatten()
+            .zip(used.into_iter().zip(["CPU", "wakeups", "memory"]))
+        {
+            if used > limit {
+                println!("over the budget: {name} {used:.2}, limit {limit}");
+                within = false;
+            }
+        }
     }
+    if budget.is_some() && within {
+        println!("within the budget");
+    }
+    std::process::exit(i32::from(budget.is_some() && !within));
 }

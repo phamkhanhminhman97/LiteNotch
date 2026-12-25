@@ -2,6 +2,7 @@ mod activity;
 mod agents;
 mod app;
 mod brightness;
+mod card;
 mod classify;
 mod clip_page;
 mod clipboard;
@@ -15,7 +16,10 @@ mod notch;
 mod objc;
 mod power;
 mod presence;
+#[cfg(feature = "render")]
+mod sample;
 mod settings;
+mod settings_window;
 mod shelf;
 mod sound;
 mod stats;
@@ -29,12 +33,22 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy};
 use objc2_foundation::{NSDistributedNotificationCenter, NSString};
 
-const CONTROL_NOTIFICATION: &str = "local.minhman.litenotch.control";
+/// Name of the notification that carries a command. A test instance has its own, so that it does
+/// not follow what is meant for the real app, or the other way around.
+fn control_notification() -> &'static str {
+    if settings::is_test() {
+        "local.minhman.litenotch.control.test"
+    } else {
+        "local.minhman.litenotch.control"
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("ctl") => send_control(&args[2..].join(" ")),
+        #[cfg(feature = "render")]
+        Some("render") => sample::render(args.get(2).map_or("screens", String::as_str)),
         _ => run(),
     }
 }
@@ -62,7 +76,7 @@ fn run() {
         alert.runModal();
         std::process::exit(1);
     }
-    objc::on_distributed(mtm, CONTROL_NOTIFICATION, |note| {
+    objc::on_distributed(mtm, control_notification(), |note| {
         let command = note
             .object()
             .and_then(|o| o.downcast::<NSString>().ok())
@@ -100,7 +114,7 @@ fn send_control(command: &str) {
     let center = NSDistributedNotificationCenter::defaultCenter();
     unsafe {
         center.postNotificationName_object_userInfo_deliverImmediately(
-            &NSString::from_str(CONTROL_NOTIFICATION),
+            &NSString::from_str(control_notification()),
             Some(&NSString::from_str(command)),
             None,
             true,

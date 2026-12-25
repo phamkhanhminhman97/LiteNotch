@@ -13,24 +13,21 @@ use objc2_foundation::{NSCalendar, NSDate, NSPoint, NSRect, NSSize, NSTimer};
 
 use crate::activity::{Activity, GREEN, STALE_SECONDS, Standing};
 use crate::app::{app, now};
+use crate::card::{Act, Card};
 use crate::draw::{
     Rgba, Text, Weight, contains, draw_symbol, fill_circle, fill_rrect, intersects, rect,
     stroke_arc, stroke_rrect,
 };
 use crate::menu::Menu;
-use crate::notch::{BODY_H, Notch, OPEN_W};
+use crate::notch::{BODY_H, Notch, OPEN_W, Page};
 use crate::objc::{Canvas, Handler, Target, after, local_time, ns, text_field};
-use crate::settings::{self, Flag};
+use crate::settings::{self, Flag, Number};
 use crate::store::Task;
 
-const SHORT_BREAK_MINUTES: u32 = 5;
-const LONG_BREAK_MINUTES: u32 = 15;
-/// Focus sessions before the break is a long one.
-const ROUND: u32 = 4;
 /// A round that rested this long is not continued. Friday's sessions do not count on Monday.
 const ROUND_GAP_SECONDS: f64 = 4.0 * 3600.0;
 /// How much the minus and plus buttons change the length of a focus session.
-const STEP_MINUTES: i32 = 5;
+const STEP_MINUTES: isize = 5;
 /// A task that was just ticked keeps its place this long, so that the next one does not slide
 /// under the pointer and get ticked as well.
 const SETTLE_SECONDS: f64 = 1.5;
@@ -74,6 +71,28 @@ pub enum Run {
     },
 }
 
+/// How long the phases are, in minutes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Plan {
+    pub focus: u32,
+    pub short_break: u32,
+    pub long_break: u32,
+    /// Focus sessions before the break is a long one.
+    pub round: u32,
+}
+
+impl Plan {
+    fn load() -> Plan {
+        let number = |n: Number| settings::number(n) as u32;
+        Plan {
+            focus: number(Number::FocusMinutes),
+            short_break: number(Number::ShortBreakMinutes),
+            long_break: number(Number::LongBreakMinutes),
+            round: number(Number::Round),
+        }
+    }
+}
+
 /// The rules of the timer. The caller supplies the time.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Clock {
@@ -81,27 +100,31 @@ pub struct Clock {
     pub run: Run,
     /// Focus sessions finished in this round.
     pub done: u32,
-    /// Length of a focus session.
-    pub minutes: u32,
+    pub plan: Plan,
 }
 
 impl Clock {
-    fn new(minutes: u32) -> Clock {
+    fn new(plan: Plan) -> Clock {
         Clock {
             phase: Phase::Focus,
             run: Run::Idle { since: 0.0 },
             done: 0,
-            minutes,
+            plan,
         }
     }
 
     fn length(&self) -> f64 {
         let minutes = match self.phase {
-            Phase::Focus => self.minutes,
-            Phase::ShortBreak => SHORT_BREAK_MINUTES,
-            Phase::LongBreak => LONG_BREAK_MINUTES,
+            Phase::Focus => self.plan.focus,
+            Phase::ShortBreak => self.plan.short_break,
+            Phase::LongBreak => self.plan.long_break,
         };
         f64::from(minutes) * 60.0
+    }
+
+    /// Number of the focus session that runs or comes next in this round.
+    fn session(&self) -> u32 {
+        self.done % self.plan.round + 1
     }
 
     pub fn left(&self, now: f64) -> f64 {
@@ -142,7 +165,7 @@ impl Clock {
     fn advance(&mut self, at: f64, completed: bool) {
         if self.phase == Phase::Focus {
             self.done += u32::from(completed);
-            self.phase = if self.done >= ROUND {
+            self.phase = if self.done >= self.plan.round {
                 Phase::LongBreak
             } else {
                 Phase::ShortBreak
@@ -175,7 +198,7 @@ impl Clock {
         ended
     }
 
-    /// One line that decode reads back after a restart. The length has its own setting.
+    /// One line that decode reads back after a restart. The plan has settings of its own.
     fn encode(&self) -> String {
         let (run, value) = match self.run {
             Run::Idle { since } => ("idle", since),
@@ -185,7 +208,7 @@ impl Clock {
         format!("{} {run} {value} {}", self.phase as u8, self.done)
     }
 
-    fn decode(line: &str, minutes: u32) -> Option<Clock> {
+    fn decode(line: &str, plan: Plan) -> Option<Clock> {
         let mut words = line.split(' ');
         let phase = match words.next()? {
             "0" => Phase::Focus,
@@ -205,7 +228,7 @@ impl Clock {
             phase,
             run,
             done: words.next()?.parse().ok()?,
-            minutes,
+            plan,
         })
     }
 }
@@ -233,7 +256,7 @@ fn next_change(left: f64, by_second: bool) -> f64 {
 
 /// The running timer, shared by the pages and the closed notch.
 pub struct Focus {
-    clock: Cell<Clock>,
+    pub(crate) clock: Cell<Clock>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     page_visible: Cell<bool>,
 }
@@ -241,10 +264,10 @@ pub struct Focus {
 impl Focus {
     /// Continues a timer that was running when the app quit.
     pub fn load() -> Focus {
-        let minutes = settings::focus_minutes();
+        let plan = Plan::load();
         let saved = settings::focus_state();
         Focus {
-            clock: Cell::new(Clock::decode(&saved, minutes).unwrap_or_else(|| Clock::new(minutes))),
+            clock: Cell::new(Clock::decode(&saved, plan).unwrap_or_else(|| Clock::new(plan))),
             timer: RefCell::new(None),
             page_visible: Cell::new(false),
         }
@@ -270,6 +293,13 @@ impl Focus {
         self.change(|clock| clock.toggle(now()));
     }
 
+    /// Starts a session, unless one runs or waits already.
+    pub fn start(&self) {
+        if matches!(self.clock.get().run, Run::Idle { .. }) {
+            self.toggle();
+        }
+    }
+
     pub fn stop(&self) {
         self.change(|clock| clock.stop(now()));
     }
@@ -278,9 +308,15 @@ impl Focus {
         self.change(|clock| clock.advance(now(), false));
     }
 
-    pub fn set_minutes(&self, minutes: u32) {
-        settings::set_focus_minutes(minutes);
-        self.change(|clock| clock.minutes = settings::focus_minutes());
+    pub fn skip_break(&self) {
+        if self.clock.get().phase != Phase::Focus {
+            self.skip();
+        }
+    }
+
+    /// Takes over the lengths from the settings.
+    pub fn plan_changed(&self) {
+        self.change(|clock| clock.plan = Plan::load());
     }
 
     /// Tells whether a page with the full clock is on screen, which then counts every second.
@@ -304,7 +340,7 @@ impl Focus {
         if let Some((ended, at)) = ended
             && now - at < STALE_SECONDS
         {
-            announce(ended);
+            announce(ended, &clock);
         }
         let left = clock.left(now);
         let color = clock.phase.color();
@@ -315,12 +351,12 @@ impl Focus {
             match clock.run {
                 _ if !shown => None,
                 Run::Idle { .. } => None,
-                Run::Running { .. } => Some(Activity::new("timer", color, short_text(left))),
-                Run::Paused { .. } => Some(Activity::new(
-                    "pause.fill",
-                    Rgba::white(0.6),
-                    short_text(left),
-                )),
+                Run::Running { .. } => {
+                    Some(Activity::new("timer", color, short_text(left)).on(Page::Focus))
+                }
+                Run::Paused { .. } => Some(
+                    Activity::new("pause.fill", Rgba::white(0.6), short_text(left)).on(Page::Focus),
+                ),
             },
         );
         let next = matches!(clock.run, Run::Running { .. }).then(|| {
@@ -342,14 +378,33 @@ impl Focus {
     }
 }
 
-fn announce(ended: Phase) {
-    if settings::get(Flag::FocusActivity) {
-        let activity = if ended == Phase::Focus {
-            Activity::new("cup.and.saucer.fill", GREEN, "Break")
-        } else {
-            Activity::new("timer", TOMATO, "Focus")
+/// Tells that a phase is over. The clock is in the next one already.
+pub(crate) fn news(ended: Phase, clock: &Clock) -> Activity {
+    let news = if ended == Phase::Focus {
+        let detail = match clock.run {
+            Run::Running { ends_at } => {
+                let until = local_time(ends_at, "HH:mm");
+                format!("{} until {until}", clock.phase.name())
+            }
+            _ => clock.phase.name().to_string(),
         };
-        app().activities.alert(activity, 6.0);
+        Activity::new("cup.and.saucer.fill", GREEN, "Break")
+            .with(Card::new("Focus session done", detail).button("Skip Break", Act::SkipBreak))
+    } else {
+        let next = format!(
+            "Session {} of {} is next",
+            clock.session(),
+            clock.plan.round
+        );
+        Activity::new("timer", TOMATO, "Focus")
+            .with(Card::new("Break is over", next).button("Start", Act::StartFocus))
+    };
+    news.on(Page::Focus)
+}
+
+fn announce(ended: Phase, clock: &Clock) {
+    if settings::get(Flag::FocusActivity) {
+        app().activities.alert(news(ended, clock), 8.0);
     }
     if settings::get(Flag::FocusSound)
         && let Some(sound) = NSSound::soundNamed(&ns("Glass"))
@@ -417,13 +472,17 @@ impl Handler for PageHandler {
         let Some((button, _)) = buttons(&clock).into_iter().find(|(_, r)| contains(*r, p)) else {
             return;
         };
-        let step = |by: i32| clock.minutes.saturating_add_signed(by);
+        let step = |by: isize| {
+            let minutes = clock.plan.focus as isize + by;
+            settings::set_number(Number::FocusMinutes, minutes);
+            focus.plan_changed();
+        };
         match button {
             Button::Toggle => focus.toggle(),
             Button::Stop => focus.stop(),
             Button::Skip => focus.skip(),
-            Button::Less => focus.set_minutes(step(-STEP_MINUTES)),
-            Button::More => focus.set_minutes(step(STEP_MINUTES)),
+            Button::Less => step(-STEP_MINUTES),
+            Button::More => step(STEP_MINUTES),
         }
     }
 }
@@ -507,7 +566,7 @@ fn delete_rect(index: usize) -> NSRect {
 /// Unix time at which today began here.
 fn today() -> f64 {
     NSCalendar::currentCalendar()
-        .startOfDayForDate(&NSDate::now())
+        .startOfDayForDate(&NSDate::dateWithTimeIntervalSince1970(now()))
         .timeIntervalSince1970()
 }
 
@@ -672,7 +731,7 @@ impl FocusPage {
         Text::new(14.0, Rgba::WHITE)
             .weight(Weight::Semibold)
             .draw(clock.phase.name(), rect(TIMER_X, 32.0, 110.0, 19.0));
-        for i in 0..ROUND {
+        for i in 0..clock.plan.round {
             let filled = i < clock.done;
             fill_circle(
                 NSPoint::new(TIMER_X + 122.0 + f64::from(i) * 11.0, 42.0),
@@ -683,14 +742,14 @@ impl FocusPage {
         let detail = Text::new(11.5, Rgba::white(0.5)).tabular();
         match clock.run {
             Run::Idle { .. } => detail.center().draw(
-                &format!("{} min", clock.minutes),
+                &format!("{} min", clock.plan.focus),
                 rect(TIMER_X + 24.0, 59.0, 62.0, 16.0),
             ),
             Run::Running { ends_at } => {
                 let mut line = format!("Until {}", local_time(ends_at, "HH:mm"));
                 if clock.phase == Phase::Focus {
-                    let session = clock.done % ROUND + 1;
-                    line = format!("{line}  \u{00b7}  session {session} of {ROUND}");
+                    let (session, round) = (clock.session(), clock.plan.round);
+                    line = format!("{line}  \u{00b7}  session {session} of {round}");
                 }
                 detail.draw(&line, rect(TIMER_X, 59.0, 188.0, 16.0));
             }
@@ -796,9 +855,16 @@ fn icon_button(symbol: &str, r: NSRect) {
 mod tests {
     use super::*;
 
+    const PLAN: Plan = Plan {
+        focus: 25,
+        short_break: 5,
+        long_break: 15,
+        round: 4,
+    };
+
     #[test]
     fn pauses_and_resumes() {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         assert_eq!(clock.left(0.0), 1500.0);
         clock.toggle(0.0);
         assert_eq!(clock.left(100.0), 1400.0);
@@ -813,14 +879,14 @@ mod tests {
 
     #[test]
     fn a_round_ends_with_a_long_break() {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         let mut now = 0.0;
-        for session in 1..=ROUND {
+        for session in 1..=PLAN.round {
             clock.toggle(now);
             now += 1500.0;
             assert_eq!(clock.tick(now), Some((Phase::Focus, now)));
             assert_eq!(clock.done, session);
-            let long = session == ROUND;
+            let long = session == PLAN.round;
             assert_eq!(
                 clock.phase,
                 if long {
@@ -840,7 +906,7 @@ mod tests {
 
     /// A clock with the given number of finished sessions, and the time at which it stands.
     fn after_sessions(count: u32) -> (Clock, f64) {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         let mut now = 0.0;
         for session in 1..=count {
             clock.toggle(now);
@@ -856,7 +922,7 @@ mod tests {
 
     #[test]
     fn stopping_the_long_break_begins_a_new_round() {
-        let (mut clock, now) = after_sessions(ROUND);
+        let (mut clock, now) = after_sessions(PLAN.round);
         assert_eq!(clock.phase, Phase::LongBreak);
         clock.stop(now + 60.0);
         assert_eq!(clock.done, 0);
@@ -874,7 +940,7 @@ mod tests {
         clock.stop(now);
         let saved = clock.encode();
         for (hours, done) in [(1.0, 3), (60.0, 0)] {
-            let mut clock = Clock::decode(&saved, 25).unwrap();
+            let mut clock = Clock::decode(&saved, PLAN).unwrap();
             clock.toggle(now + hours * 3600.0);
             assert_eq!(clock.done, done, "after {hours} hours");
         }
@@ -882,7 +948,7 @@ mod tests {
 
     #[test]
     fn setting_the_clock_back_does_not_stretch_a_session() {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         clock.toggle(10_000.0);
         assert_eq!(clock.tick(10_300.0), None);
         assert_eq!(clock.left(10_300.0), 1200.0);
@@ -895,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_skipped_session_does_not_count() {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         clock.toggle(0.0);
         clock.advance(10.0, false);
         assert_eq!((clock.phase, clock.done), (Phase::ShortBreak, 0));
@@ -903,7 +969,7 @@ mod tests {
 
     #[test]
     fn sleeping_past_the_break_lands_on_the_next_session() {
-        let mut clock = Clock::new(25);
+        let mut clock = Clock::new(PLAN);
         clock.toggle(0.0);
         assert_eq!(clock.tick(10_000.0), Some((Phase::ShortBreak, 1800.0)));
         let idle = Run::Idle { since: 1800.0 };
@@ -914,13 +980,14 @@ mod tests {
 
     #[test]
     fn survives_a_restart() {
-        let mut clock = Clock::new(50);
-        assert_eq!(Clock::decode(&clock.encode(), 50), Some(clock));
+        let plan = Plan { focus: 50, ..PLAN };
+        let mut clock = Clock::new(plan);
+        assert_eq!(Clock::decode(&clock.encode(), plan), Some(clock));
         clock.toggle(1_766_650_000.25);
         clock.done = 3;
-        assert_eq!(Clock::decode(&clock.encode(), 50), Some(clock));
+        assert_eq!(Clock::decode(&clock.encode(), plan), Some(clock));
         clock.toggle(1_766_650_100.5);
-        assert_eq!(Clock::decode(&clock.encode(), 50), Some(clock));
+        assert_eq!(Clock::decode(&clock.encode(), plan), Some(clock));
         for bad in [
             "",
             "9 idle 0 0",
@@ -928,8 +995,55 @@ mod tests {
             "0 running soon 0",
             "0 idle 0",
         ] {
-            assert_eq!(Clock::decode(bad, 25), None, "{bad}");
+            assert_eq!(Clock::decode(bad, PLAN), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn follows_the_plan() {
+        let mut clock = Clock::new(Plan {
+            focus: 50,
+            short_break: 10,
+            long_break: 30,
+            round: 2,
+        });
+        clock.toggle(0.0);
+        clock.tick(3000.0);
+        assert_eq!(
+            (clock.phase, clock.left(3000.0)),
+            (Phase::ShortBreak, 600.0)
+        );
+        clock.tick(3600.0);
+        assert_eq!(clock.session(), 2);
+        clock.toggle(3600.0);
+        clock.tick(6600.0);
+        assert_eq!(
+            (clock.phase, clock.left(6600.0)),
+            (Phase::LongBreak, 1800.0)
+        );
+        // A shorter break in the settings also ends the one that runs sooner.
+        clock.plan.long_break = 20;
+        clock.tick(6600.0);
+        assert_eq!(clock.run, Run::Running { ends_at: 7800.0 });
+    }
+
+    #[test]
+    fn tells_what_comes_next() {
+        let mut clock = Clock::new(PLAN);
+        clock.toggle(0.0);
+        let (ended, _) = clock.tick(1500.0).unwrap();
+        let card = news(ended, &clock).card.unwrap();
+        assert_eq!(card.title, "Focus session done");
+        assert!(
+            card.detail.starts_with("Short break until "),
+            "{}",
+            card.detail
+        );
+        assert_eq!(card.button, Some(("Skip Break", Act::SkipBreak)));
+        let (ended, _) = clock.tick(1800.0).unwrap();
+        let card = news(ended, &clock).card.unwrap();
+        assert_eq!(card.detail, "Session 2 of 4 is next");
+        assert_eq!(card.button, Some(("Start", Act::StartFocus)));
     }
 
     #[test]

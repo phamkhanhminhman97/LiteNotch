@@ -701,7 +701,7 @@ impl ShelfPage {
 
     fn close_panel(&self) {
         if let Some(notch) = self.notch.upgrade() {
-            notch.close();
+            notch.finish();
         }
     }
 

@@ -15,21 +15,24 @@ App phải nhẹ. Mỗi thay đổi giữ các điều sau.
 - Không có hoạt ảnh chạy liên tục lúc notch đóng. Chỉ báo vẽ tĩnh, hoạt ảnh chỉ chạy khi hình dạng notch đổi.
 - Không thêm bộ hẹn giờ chạy mãi. Bộ hẹn giờ mới phải dừng được khi thứ nó phục vụ không hiện trên màn hình, và khi `app().is_away()` đúng.
 - Không có tiến trình phụ chạy thường trực.
-- Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, đo lại bằng `cargo run --release --example usage -- 60 <pid>` và sửa bảng số đo trong README và `docs/ky-thuat.md` nếu con số đổi.
+- Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, chạy `sh scripts/dev/weigh.sh`. Lệnh báo lỗi khi vượt `weight-budget.toml`. Sửa bảng số đo trong README và `docs/ky-thuat.md` nếu con số đổi.
+- Mỗi phiên bản thêm một mục vào `CHANGELOG.md`, viết cho người dùng, kèm chi phí lúc để yên nếu nó đổi.
 
 ## Lệnh kiểm tra trước khi báo xong
 
 ```sh
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets --all-features
 cargo fmt --all --check
-sh scripts/bundle.sh
+sh scripts/dev/weigh.sh
 ```
+
+Sửa giao diện thì chạy thêm `sh scripts/dev/screens.sh <thư mục>` trước và sau khi sửa. Lần sau đưa thư mục trước làm tham số thứ hai để biết ảnh nào đổi, rồi xem các ảnh đó. Trang hay thông báo mới cần dữ liệu mẫu trong `src/sample.rs`.
 
 ## Thử trên máy đang có người dùng
 
-- Chạy bản thử với `LITENOTCH_DIR=/tmp/<thư mục>` để không đụng lịch sử thật, và `lite-notch ctl pause` khi không cần ghi. Bản thử vẫn ghi mọi thứ người dùng chép trong lúc nó chạy, nên xoá thư mục thử khi xong.
-- Xem giao diện bằng `ctl snapshot <file.png> [trang]`. Lệnh này không hiện gì lên màn hình. `ctl open` lấy bàn phím của người dùng, chỉ dùng khi cần.
+- Chạy bản thử với `LITENOTCH_DIR=/tmp/<thư mục>` để không đụng lịch sử và cài đặt thật. Gọi `lite-notch ctl` với cùng biến đó thì lệnh tới bản thử, và `ctl pause` khi không cần ghi. Bản thử vẫn ghi mọi thứ người dùng chép trong lúc nó chạy, nên xoá thư mục thử khi xong.
+- Xem giao diện bằng `scripts/dev/screens.sh`, hoặc `ctl snapshot <file.png> [trang]` khi cần dữ liệu của bản thử đang chạy. Cả hai không hiện gì lên màn hình. `ctl open` lấy bàn phím của người dùng, chỉ dùng khi cần.
 - `ctl snapshot`, `status` và `activate` chỉ chạy ở bản thử có `LITENOTCH_DIR`. Bản đã cài bỏ qua chúng, trừ khi bật khoá `developer`.
 - Bản debug chạy từ shell của agent thừa hưởng quyền Accessibility của app agent. Khi đó `ctl activate` gửi ⌘V thật vào app người dùng đang dùng. Tắt `pasteOnClick` hoặc chặn phím trước khi thử.
 - Không gửi phím giả lập ở mức hệ thống. Phím đó rơi vào app đang ở trước nếu panel không giữ bàn phím. Dùng `CGEvent.postToPid` để phím chỉ tới tiến trình LiteNotch.

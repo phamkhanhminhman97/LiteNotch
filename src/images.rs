@@ -10,11 +10,12 @@ use objc2::{AnyThread, Message};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSCompositingOperation,
     NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSImageCompressionFactor,
-    NSImageInterpolation, NSImageRep, NSWorkspace,
+    NSImageInterpolation, NSImageRep, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSRect, NSSize, NSString};
 
-use crate::draw::rect;
+use crate::draw::{Rgba, fill_rrect, rect};
+use crate::objc::ns;
 
 /// Draws into a new bitmap of the given pixel size. The closure draws in pixel coordinates.
 pub fn render(px_w: isize, px_h: isize, draw: impl FnOnce()) -> Option<Retained<NSBitmapImageRep>> {
@@ -53,6 +54,42 @@ fn draw_rep(rep: &NSImageRep, dst: NSRect) {
             None,
         );
     }
+}
+
+/// Draws a bitmap over what is there already.
+pub fn draw_over(rep: &NSImageRep, dst: NSRect) {
+    unsafe {
+        rep.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            dst,
+            NSRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.0,
+            false,
+            None,
+        );
+    }
+}
+
+/// Writes a picture of the given pixel size to a file. The closure gets its whole area.
+pub fn write_png(path: &str, px_w: isize, px_h: isize, draw: impl FnOnce(NSRect)) {
+    let whole = rect(0.0, 0.0, px_w as f64, px_h as f64);
+    let rep = render(px_w, px_h, || draw(whole));
+    if let Some(png) = rep.and_then(|rep| png_data(&rep)) {
+        png.writeToFile_atomically(&ns(path), true);
+    }
+}
+
+/// Writes a picture of a view in front of a plain background.
+pub fn view_png(path: &str, view: &NSView, background: Rgba) {
+    let bounds = view.bounds();
+    let Some(cache) = view.bitmapImageRepForCachingDisplayInRect(bounds) else {
+        return;
+    };
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &cache);
+    write_png(path, cache.pixelsWide(), cache.pixelsHigh(), |whole| {
+        fill_rrect(whole, 0.0, background);
+        draw_over(&cache, whole);
+    });
 }
 
 /// Pixel size of encoded image data, and a JPEG thumbnail whose long side is at most max_px.

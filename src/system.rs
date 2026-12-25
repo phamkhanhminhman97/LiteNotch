@@ -29,7 +29,7 @@ pub struct System {
     /// A reading is under way on another thread, which has the sampler.
     busy: Cell<bool>,
     sampler: RefCell<Option<Sampler>>,
-    reading: RefCell<Option<Reading>>,
+    pub(crate) reading: RefCell<Option<Reading>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     /// Lists the apps by memory. Otherwise by processor time.
     by_memory: Cell<bool>,

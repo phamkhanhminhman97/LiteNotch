@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -16,10 +17,11 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSTimer};
 use crate::activity::{self, Activities, Activity, GREEN, ORANGE};
 use crate::agents::Agents;
 use crate::brightness::Brightness;
+use crate::card::{Act, Card};
 use crate::clipboard::Monitor;
 use crate::draw::{Rgba, is_on_screen};
 use crate::focus::Focus;
-use crate::hotkey;
+use crate::hotkey::Hotkey;
 use crate::images::Cache;
 use crate::media::{self, Media};
 use crate::notch::{Geom, Notch, Page};
@@ -27,6 +29,7 @@ use crate::objc::{Panel, after};
 use crate::power::Power;
 use crate::presence::{self, Presence};
 use crate::settings::{self, Flag};
+use crate::settings_window::SettingsWindow;
 use crate::shelf::Shelf;
 use crate::sound::Sound;
 use crate::status::StatusItem;
@@ -41,7 +44,8 @@ pub struct App {
     pub store: Store,
     pub cache: Cache,
     pub clip: Monitor,
-    pub status: StatusItem,
+    /// None in "lite-notch render".
+    pub status: Option<StatusItem>,
     pub activities: Activities,
     pub agents: Agents,
     pub media: Media,
@@ -52,10 +56,11 @@ pub struct App {
     pub brightness: Brightness,
     pub system: System,
     pub presence: Presence,
+    pub hotkey: Hotkey,
+    pub settings_window: SettingsWindow,
     notches: RefCell<Vec<Rc<Notch>>>,
     captures: Cell<u32>,
     screen_timer: RefCell<Option<Retained<NSTimer>>>,
-    hotkey_registered: Cell<bool>,
 }
 
 thread_local! {
@@ -77,39 +82,30 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(home).join("Library/Application Support/LiteNotch")
 }
 
+/// The time that "lite-notch render" draws everything at, so that two pictures can be compared.
+static SAMPLE_TIME: OnceLock<f64> = OnceLock::new();
+
+#[cfg(feature = "render")]
+pub fn use_sample_time(at: f64) {
+    let _ = SAMPLE_TIME.set(at);
+}
+
+/// Whether the app shows made-up data, which no real reading may replace.
+pub fn is_sample() -> bool {
+    SAMPLE_TIME.get().is_some()
+}
+
 pub fn now() -> f64 {
+    if let Some(at) = SAMPLE_TIME.get() {
+        return *at;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
 pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
-    settings::register();
-    let dir = data_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let store = Store::open(&dir).map_err(|e| format!("cannot open history database: {e}"))?;
-    let app = Rc::new(App {
-        mtm,
-        store,
-        cache: Cache::default(),
-        clip: Monitor::new(),
-        status: StatusItem::new(mtm),
-        activities: Activities::default(),
-        agents: Agents::new(),
-        media: Media::default(),
-        power: Power::default(),
-        focus: Focus::load(),
-        shelf: Shelf::default(),
-        sound: Sound::default(),
-        brightness: Brightness::default(),
-        system: System::default(),
-        presence: Presence::default(),
-        notches: RefCell::new(Vec::new()),
-        captures: Cell::new(0),
-        screen_timer: RefCell::new(None),
-        hotkey_registered: Cell::new(false),
-    });
-    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    let app = create(mtm)?;
     app.prune();
     app.shelf.forget_removed();
     app.store
@@ -124,12 +120,51 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
     activity::watch_caps_lock();
     media::watch_players(mtm);
     presence::watch(mtm);
-    app.hotkey_registered.set(hotkey::register(
-        settings::hotkey_code(),
-        settings::hotkey_modifiers(),
-    ));
+    // The real app has the shortcut already while a test instance runs next to it.
+    if !settings::is_test() {
+        app.hotkey.register(settings::hotkey());
+    }
     watch_screens();
     Ok(())
+}
+
+/// Opens the store and sets up the state, without starting anything.
+pub fn create(mtm: MainThreadMarker) -> Result<Rc<App>, String> {
+    settings::register();
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let store = Store::open(&dir).map_err(|e| format!("cannot open history database: {e}"))?;
+    let app = Rc::new(App {
+        mtm,
+        store,
+        cache: Cache::default(),
+        clip: Monitor::new(),
+        status: (!is_sample()).then(|| StatusItem::new(mtm)),
+        activities: Activities::default(),
+        agents: Agents::new(),
+        media: Media::default(),
+        power: Power::default(),
+        focus: Focus::load(),
+        shelf: Shelf::default(),
+        sound: Sound::default(),
+        brightness: Brightness::default(),
+        system: System::default(),
+        presence: Presence::default(),
+        hotkey: Hotkey::default(),
+        settings_window: SettingsWindow::default(),
+        notches: RefCell::new(Vec::new()),
+        captures: Cell::new(0),
+        screen_timer: RefCell::new(None),
+    });
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    Ok(app)
+}
+
+/// For each notch, whether an app is full screen on its display.
+fn full_screen(notches: &[Rc<Notch>]) -> Vec<bool> {
+    // The first notch is always the one on the main display.
+    let displays: Vec<_> = notches.iter().map(|n| n.geom.screen).collect();
+    presence::full_screen(&displays)
 }
 
 fn watch_screens() {
@@ -173,6 +208,14 @@ impl App {
         self.check_full_screen();
     }
 
+    /// Adds a notch for a display that need not exist.
+    #[cfg(feature = "render")]
+    pub fn add_notch(&self, geom: Geom) -> Rc<Notch> {
+        let notch = Notch::new(self.mtm, geom);
+        self.notches.borrow_mut().push(notch.clone());
+        notch
+    }
+
     /// The displays that get a notch, the main one first.
     fn screens(&self) -> Vec<Geom> {
         let count = if settings::get(Flag::AllDisplays) {
@@ -201,6 +244,10 @@ impl App {
 
     pub fn is_panel_open(&self) -> bool {
         self.notches.borrow().iter().any(|n| n.is_open())
+    }
+
+    pub fn is_card_pointed_at(&self) -> bool {
+        self.notches.borrow().iter().any(|n| n.is_card_pointed_at())
     }
 
     /// Whether a notch window may have the keyboard. AppKit offers it to a closed one when the panel
@@ -241,20 +288,35 @@ impl App {
     pub fn confirm_copy(&self) {
         if settings::get(Flag::CopyFeedback) {
             self.activities.flash(
-                Activity::new("doc.on.clipboard.fill", Rgba::white(0.9), "Copied"),
+                Activity::new("doc.on.clipboard.fill", Rgba::white(0.9), "Copied")
+                    .on(Page::Clipboard),
                 1.2,
             );
         }
     }
 
     pub fn activity_changed(&self) {
-        for notch in self.notch_list() {
-            notch.activity_changed();
+        let notches = self.notch_list();
+        let has_card = self
+            .activities
+            .current()
+            .is_some_and(|a| a.shown_card().is_some());
+        // A card would hang into a film or a presentation, so the label has to do there.
+        let covered = if has_card && !is_sample() && settings::get(Flag::HideInFullScreen) {
+            full_screen(&notches)
+        } else {
+            vec![false; notches.len()]
+        };
+        for (notch, covered) in notches.iter().zip(covered) {
+            notch.activity_changed(!covered);
         }
     }
 
     /// Runs the timers of the pages that are open on any display, and stops the others.
     pub fn sync_visible_pages(&self) {
+        if is_sample() {
+            return;
+        }
         let notches = self.notch_list();
         let shown = |page: Page| notches.iter().any(|n| n.shows(page));
         self.media.set_visible(shown(Page::Media));
@@ -345,9 +407,7 @@ impl App {
             notches.iter().for_each(|n| n.set_aside(false));
             return;
         }
-        // The first notch is always the one on the main display.
-        let displays: Vec<_> = notches.iter().map(|n| n.geom.screen).collect();
-        for (notch, covered) in notches.iter().zip(presence::full_screen(&displays)) {
+        for (notch, covered) in notches.iter().zip(full_screen(&notches)) {
             notch.set_aside(covered && !notch.geom.has_notch);
         }
     }
@@ -357,17 +417,20 @@ impl App {
         // These two apply the switches that show or hide their indicators.
         self.agents.refresh();
         self.focus.refresh();
+        self.activity_changed();
         for notch in self.notch_list() {
             notch.settings_changed();
         }
+        self.settings_window.refresh();
     }
 
-    /// The keyboard shortcut opens the clipboard page with the search field focused, or closes the panel.
+    /// The keyboard shortcut opens the clipboard page with the search field focused, or closes the
+    /// panel. A pinned panel that someone only looks at takes the keyboard instead of closing.
     pub fn hotkey_pressed(&self) {
         let Some(notch) = self.active_notch() else {
             return;
         };
-        if notch.is_open() {
+        if notch.is_open() && !notch.stands_by() {
             notch.close();
         } else {
             notch.set_page(Page::Clipboard);
@@ -383,15 +446,7 @@ impl App {
         let Some(notch) = self.active_notch() else {
             return;
         };
-        let page = |name: &str| match name {
-            "clipboard" => Some(Page::Clipboard),
-            "ai" | "agents" => Some(Page::Agents),
-            "media" => Some(Page::Media),
-            "shelf" => Some(Page::Shelf),
-            "focus" => Some(Page::Focus),
-            "system" => Some(Page::System),
-            _ => None,
-        };
+        let page = |name: &str| Page::ALL.into_iter().find(|page| page.key() == name);
         match command {
             // Any program can send a command, and these write a file or press keys.
             "snapshot" | "status" | "activate" if !settings::takes_developer_commands() => {}
@@ -412,6 +467,10 @@ impl App {
             "snapshot" => {
                 // The name of a page may follow the path.
                 let (path, name) = rest.rsplit_once(' ').unwrap_or((rest, ""));
+                if name == "closed" {
+                    notch.snapshot_closed(path);
+                    return;
+                }
                 let named = page(name);
                 if let Some(page) = named {
                     notch.set_page(page);
@@ -422,6 +481,7 @@ impl App {
             "activate" => notch.activate_clip(),
             // Rests as if the Mac was locked, until the panel opens.
             "rest" => self.presence.pretend_locked(),
+            "settings" => self.settings_window.show(),
             "shelf" if !rest.is_empty() => self.shelf.add(&[rest.to_string()]),
             "task" => {
                 if self.store.add_task(rest, now()) {
@@ -441,7 +501,7 @@ impl App {
                     "clipboard access: {}\npaste keystroke allowed: {}\nkeyboard shortcut registered: {}\ncapture paused: {}\nitems: {} ({} pinned)\nshelf: {}\nnotch windows: {}\npanel open: {}\npanel has the keyboard: {}\nresting: {}\nagent sessions: {} (scanned {} times, last took {:.1} ms)\nplan limits: {}\nfocus timer: {:?}\nlive activity: {}\nbattery: {}\n",
                     crate::clipboard::access_name(),
                     crate::clipboard::can_paste(),
-                    self.hotkey_registered.get(),
+                    self.hotkey.is_registered(),
                     settings::get(Flag::Paused),
                     counts.all,
                     counts.pinned,
@@ -470,6 +530,7 @@ impl App {
             }
             // Shows a sample live activity, to check how the closed notch draws it.
             "demo" => {
+                let card = |title: &str, detail: &str| Card::new(title, detail);
                 let sample = match rest {
                     "caps" => Activity::new("capslock.fill", Rgba::WHITE, "ON"),
                     "volume" => Activity::gauge("speaker.wave.2.fill", "62%", 0.62),
@@ -477,8 +538,16 @@ impl App {
                     "headphones" => Activity::new("headphones", Rgba::WHITE, "AirPods Pro"),
                     "battery" => Activity::new("bolt.fill", GREEN, "82%"),
                     "low" => Activity::new("battery.25percent", activity::RED, "10%"),
-                    "done" => Activity::new("checkmark.circle.fill", GREEN, "lite-notch"),
-                    "waiting" => Activity::new("exclamationmark.bubble.fill", ORANGE, "1"),
+                    "done" => Activity::new("checkmark.circle.fill", GREEN, "lite-notch")
+                        .on(Page::Agents)
+                        .with(card("lite-notch is done", "A sample of a card")),
+                    "waiting" => Activity::new("exclamationmark.bubble.fill", ORANGE, "lite-notch")
+                        .on(Page::Agents)
+                        .with(card("lite-notch is waiting for you", "A sample of a card")),
+                    "break" => Activity::new("timer", GREEN, "Focus").on(Page::Focus).with(
+                        card("Break is over", "Session 2 of 4 is next")
+                            .button("Start", Act::StartFocus),
+                    ),
                     "music" => {
                         Activity::new("music.note", Rgba(1.0, 0.33, 0.52, 1.0), "Blue in Green")
                     }
