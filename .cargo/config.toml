@@ -1,0 +1,3 @@
+# Build artifacts live outside the workspace so the codebase-memory watcher never sees them.
+[build]
+target-dir = "../../../../Library/Caches/lite-notch/target"

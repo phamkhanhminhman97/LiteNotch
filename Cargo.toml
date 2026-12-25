@@ -1,0 +1,37 @@
+[workspace]
+members = [".", "crates/agent-sessions", "crates/now-playing", "crates/now-playing-helper"]
+resolver = "3"
+
+[package]
+name = "lite-notch"
+version = "0.1.0"
+edition = "2024"
+description = "A small notch utility for macOS: clipboard history and glanceable activities"
+publish = false
+
+[dependencies]
+agent-sessions = { path = "crates/agent-sessions" }
+now-playing = { path = "crates/now-playing" }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-quartz-core = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+rusqlite = "0.44"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+panic = "abort"
+
+# AppKit bindings are large, and their debug information made the build directory several gigabytes.
+[profile.dev.package."*"]
+debug = false

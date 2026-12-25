@@ -1,0 +1,43 @@
+<!-- workspace:start -->
+> Repo này nằm trong `minhman-workspace`. Trước khi làm việc, đọc [`../../AGENTS.md`](../../AGENTS.md):
+> quy tắc chung cho Claude Code, Codex, Antigravity và bộ nhớ chung ở `../../ai/`.
+> Về git, an toàn và công cụ, file đó thắng nếu file này nói khác.
+<!-- workspace:end -->
+
+# LiteNotch, chỉ dẫn cho agent
+
+Đọc [`README.md`](README.md) trước. Nó có bản đồ mã, số đo, phần đã kiểm và chưa kiểm.
+
+## Mục tiêu không được đánh đổi
+
+App phải nhẹ. Mỗi thay đổi giữ các điều sau.
+
+- Không có hoạt ảnh chạy liên tục lúc notch đóng. Chỉ báo vẽ tĩnh, hoạt ảnh chỉ chạy khi hình dạng notch đổi.
+- Không thêm bộ hẹn giờ chạy mãi. Bộ hẹn giờ mới phải dừng được khi thứ nó phục vụ không hiện trên màn hình.
+- Không có tiến trình phụ chạy thường trực.
+- Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, đo lại bằng `cargo run --release --example usage -- 60 <pid>` và sửa bảng số đo trong README nếu con số đổi.
+
+## Lệnh kiểm tra trước khi báo xong
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all --check
+sh scripts/bundle.sh
+```
+
+## Thử trên máy đang có người dùng
+
+- Chạy bản thử với `LITENOTCH_DIR=/tmp/<thư mục>` để không đụng lịch sử thật, và `lite-notch ctl pause` khi không cần ghi. Bản thử vẫn ghi mọi thứ người dùng chép trong lúc nó chạy, nên xoá thư mục thử khi xong.
+- Xem giao diện bằng `ctl snapshot <file.png> [trang]`. Lệnh này không hiện gì lên màn hình. `ctl open` lấy bàn phím của người dùng, chỉ dùng khi cần.
+- Bản debug chạy từ shell của agent thừa hưởng quyền Accessibility của app agent. Khi đó `ctl activate` gửi ⌘V thật vào app người dùng đang dùng. Tắt `pasteOnClick` hoặc chặn phím trước khi thử.
+- Không gửi phím Return hay ⌘V giả lập ở mức hệ thống. Phím đó rơi vào app đang ở trước nếu panel không giữ bàn phím.
+- `scripts/dev/tapguard.swift` chặn và ghi lại phím ⌘V do một tiến trình gửi, để thử đường dán mà không có gì rơi vào app của người dùng. `scripts/dev/npfixture.swift` đăng ký làm trình phát nhạc mà không phát tiếng, để thử trang nhạc.
+- Tiến trình chạy nền do `exec` của Codex sinh ra bị dừng khi lệnh kết thúc. Mở bundle bằng `open` để app sống qua các lệnh.
+
+## Ghi chú kỹ thuật
+
+- Mã gọi AppKit qua `objc2` 0.6. Ba lớp Objective-C của app nằm ở `src/objc.rs`. Mọi thứ chạy trên luồng chính, trừ lần hỏi bài hát (một luồng ngắn) và lần đọc pasteboard để xin quyền.
+- Trạng thái dùng `Cell` và `RefCell`. Menu và hộp thoại chạy vòng lặp sự kiện lồng nhau, nên không giữ một `borrow` qua lời gọi mở menu.
+- `cargo build --examples` không build lại `now-playing-helper`. Dùng `cargo build --workspace` sau khi sửa crate đó.
+- Ký ad-hoc đổi theo từng bản build. Quyền Accessibility đã cấp cho bản cũ có thể mất sau khi build lại.

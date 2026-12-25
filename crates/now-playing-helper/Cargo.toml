@@ -1,0 +1,13 @@
+[package]
+name = "now-playing-helper"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = "0.3"
