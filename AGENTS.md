@@ -6,7 +6,7 @@
 
 # LiteNotch, chỉ dẫn cho agent
 
-Đọc [`README.md`](README.md) trước. Nó có bản đồ mã, số đo, phần đã kiểm và chưa kiểm.
+Đọc [`docs/ky-thuat.md`](docs/ky-thuat.md) trước. Nó có bản đồ mã, số đo, phần đã kiểm và chưa kiểm. [`README.md`](README.md) dành cho người dùng nên giữ ngắn.
 
 ## Mục tiêu không được đánh đổi
 
@@ -15,7 +15,7 @@ App phải nhẹ. Mỗi thay đổi giữ các điều sau.
 - Không có hoạt ảnh chạy liên tục lúc notch đóng. Chỉ báo vẽ tĩnh, hoạt ảnh chỉ chạy khi hình dạng notch đổi.
 - Không thêm bộ hẹn giờ chạy mãi. Bộ hẹn giờ mới phải dừng được khi thứ nó phục vụ không hiện trên màn hình.
 - Không có tiến trình phụ chạy thường trực.
-- Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, đo lại bằng `cargo run --release --example usage -- 60 <pid>` và sửa bảng số đo trong README nếu con số đổi.
+- Sau thay đổi liên quan tới hẹn giờ, vẽ hay quét file, đo lại bằng `cargo run --release --example usage -- 60 <pid>` và sửa bảng số đo trong README và `docs/ky-thuat.md` nếu con số đổi.
 
 ## Lệnh kiểm tra trước khi báo xong
 

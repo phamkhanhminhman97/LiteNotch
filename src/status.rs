@@ -2,18 +2,19 @@
 
 use std::cell::RefCell;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject};
+use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSStatusBar, NSStatusItem,
-    NSVariableStatusItemLength,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSCompositingOperation, NSGraphicsContext,
+    NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
-use objc2_foundation::NSBundle;
+use objc2_foundation::{NSBundle, NSRect, NSSize};
 
 use crate::app::app;
 use crate::clipboard;
-use crate::draw::{Rgba, symbol};
+use crate::draw::{Rgba, fill_rrect, rect};
 use crate::menu::Menu;
 use crate::objc::{Target, ns};
 use crate::settings::{self, Flag};
@@ -32,10 +33,7 @@ impl StatusItem {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let target = Target::new(mtm, || app().status.show_menu());
         if let Some(button) = item.button(mtm) {
-            if let Some(image) = symbol("rectangle.topthird.inset.filled", 14.0, Rgba::BLACK) {
-                image.setTemplate(true);
-                button.setImage(Some(&image));
-            }
+            button.setImage(Some(&menu_bar_icon()));
             unsafe {
                 button.setTarget(Some(&*target as &AnyObject));
                 button.setAction(Some(sel!(fire:)));
@@ -59,6 +57,28 @@ impl StatusItem {
         }
         self.item.setMenu(None);
     }
+}
+
+/// The clipboard of the app icon as a one-colour template, which macOS tints for the menu bar.
+fn menu_bar_icon() -> Retained<NSImage> {
+    let handler = RcBlock::new(|_: NSRect| {
+        let Some(context) = NSGraphicsContext::currentContext() else {
+            return Bool::NO;
+        };
+        fill_rrect(rect(2.0, 2.0, 14.0, 15.0), 3.5, Rgba::BLACK);
+        // The gap around the clip and the two lines of text are cut out of the board.
+        context.setCompositingOperation(NSCompositingOperation::Clear);
+        fill_rrect(rect(4.0, -3.0, 10.0, 10.0), 3.5, Rgba::BLACK);
+        fill_rrect(rect(5.0, 9.0, 8.0, 1.5), 0.75, Rgba::BLACK);
+        fill_rrect(rect(5.0, 12.5, 5.0, 1.5), 0.75, Rgba::BLACK);
+        context.setCompositingOperation(NSCompositingOperation::SourceOver);
+        fill_rrect(rect(5.5, 0.5, 7.0, 5.0), 2.0, Rgba::BLACK);
+        Bool::YES
+    });
+    let image =
+        NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(18.0, 18.0), true, &handler);
+    image.setTemplate(true);
+    image
 }
 
 fn flip(flag: Flag) {
