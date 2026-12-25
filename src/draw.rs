@@ -64,6 +64,15 @@ pub fn contains(r: NSRect, p: NSPoint) -> bool {
         && p.y < r.origin.y + r.size.height
 }
 
+/// Whether the mouse pointer is on a screen. Its position counts from the upper edge of a pixel, so
+/// on the top row it lies on the edge of the frame.
+pub fn is_on_screen(screen: NSRect, pointer: NSPoint) -> bool {
+    pointer.x >= screen.origin.x
+        && pointer.x < screen.origin.x + screen.size.width
+        && pointer.y > screen.origin.y
+        && pointer.y <= screen.origin.y + screen.size.height
+}
+
 pub fn intersects(a: NSRect, b: NSRect) -> bool {
     a.origin.x < b.origin.x + b.size.width
         && b.origin.x < a.origin.x + a.size.width
@@ -362,4 +371,28 @@ pub fn draw_image_fill(img: &NSImage, dst: NSRect, radius: f64) {
         h,
     );
     clipped(dst, radius, || draw_image(img, target, 1.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_on_the_top_row_is_on_that_screen() {
+        // A display that stands above the main one.
+        let (main, above) = (
+            rect(0.0, 0.0, 2056.0, 1329.0),
+            rect(68.0, 1329.0, 1920.0, 1080.0),
+        );
+        for (y, on_main, on_above) in [
+            (2409.0, false, true),
+            (1330.0, false, true),
+            (1329.0, true, false),
+            (1.0, true, false),
+        ] {
+            let p = NSPoint::new(994.0, y);
+            let on = (is_on_screen(main, p), is_on_screen(above, p));
+            assert_eq!(on, (on_main, on_above), "{y}");
+        }
+    }
 }

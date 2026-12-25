@@ -74,7 +74,7 @@ const PAGES: [(Page, &str); 5] = [
     (Page::Focus, "timer"),
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Geom {
     /// Screen frame in global coordinates, origin at the bottom left.
     pub screen: NSRect,
@@ -275,8 +275,8 @@ pub struct Notch {
     drag: Cell<Option<(isize, bool)>>,
     /// Something the shelf can keep is held over the window, which keeps the panel open.
     drag_held: Cell<bool>,
-    /// No hover event has arrived since a drag ended here, so the pointer has to be asked for.
-    lost_pointer: Cell<bool>,
+    /// Asks where the pointer is, from the end of a drag here until a hover event arrives.
+    pointer_check: RefCell<Option<Retained<NSTimer>>>,
     /// A full-screen app has this display, so the window shows only while the panel is open.
     aside: Cell<bool>,
 }
@@ -288,7 +288,7 @@ struct OpenHandler(Weak<Notch>);
 impl Handler for RootHandler {
     fn mouse_entered(&self, _view: &Canvas) {
         if let Some(n) = self.0.upgrade() {
-            n.lost_pointer.set(false);
+            n.stop_pointer_check();
             n.hover(true);
         }
     }
@@ -368,8 +368,7 @@ impl Handler for OpenHandler {
 }
 
 impl Notch {
-    pub fn new(mtm: MainThreadMarker, screen: &NSScreen) -> Rc<Notch> {
-        let geom = Geom::of(screen);
+    pub fn new(mtm: MainThreadMarker, geom: Geom) -> Rc<Notch> {
         let (stage_w, stage_h) = (geom.stage_w(), geom.open_h());
 
         let panel = Panel::new(mtm, geom.closed_frame((0.0, 0.0)));
@@ -445,7 +444,7 @@ impl Notch {
             menu_open: Cell::new(false),
             drag: Cell::new(None),
             drag_held: Cell::new(false),
-            lost_pointer: Cell::new(false),
+            pointer_check: RefCell::new(None),
             aside: Cell::new(false),
         });
         notch
@@ -500,6 +499,17 @@ impl Notch {
 
     pub fn shows(&self, page: Page) -> bool {
         self.is_open.get() && self.page.get() == page
+    }
+
+    /// Whether the window is right for a display of this shape. macOS moves windows by itself when
+    /// a display goes away.
+    pub fn fits(&self, geom: Geom) -> bool {
+        let (frame, home) = (self.panel.frame(), geom.frame(0.0, 0.0));
+        let middle = frame.origin.x + frame.size.width / 2.0;
+        let top = frame.origin.y + frame.size.height;
+        self.geom == geom
+            && (middle - home.origin.x).abs() < 1.0
+            && (top - home.origin.y - home.size.height).abs() < 1.0
     }
 
     fn wire_search(self: &Rc<Self>) {
@@ -713,18 +723,25 @@ impl Notch {
 
     pub fn close(self: &Rc<Self>) {
         self.cancel_pending();
-        if !self.is_open.get() {
+        self.stop_pointer_check();
+        if !self.is_open.replace(false) {
             return;
         }
-        self.is_open.set(false);
         self.sticky.set(false);
-        Self::fade(&self.open, 0.0, 0.12);
-        Self::fade(&self.closed, 1.0, 0.2);
-        self.morph(0.26, EASE_IN_OUT);
-        self.after_close();
-    }
-
-    fn after_close(self: &Rc<Self>) {
+        if self.panel.isKeyWindow() {
+            // What is typed from now on is meant for the app behind the panel, so the panel gives
+            // the keyboard back at once and skips the animation.
+            self.generation.set(self.generation.get().wrapping_add(1));
+            self.mask.removeAllAnimations();
+            self.set_shape(&self.target_shape());
+            self.open.setAlphaValue(0.0);
+            self.closed.setAlphaValue(1.0);
+            self.settle();
+        } else {
+            Self::fade(&self.open, 0.0, 0.12);
+            Self::fade(&self.closed, 1.0, 0.2);
+            self.morph(0.26, EASE_IN_OUT);
+        }
         self.search.setStringValue(&ns(""));
         if let Some(pages) = self.pages.get() {
             pages.clip.reset();
@@ -732,23 +749,19 @@ impl Notch {
         self.sync_page();
     }
 
-    /// Closes the panel and sends the paste keystroke to the app the user was working in.
-    pub fn dismiss_for_paste(self: &Rc<Self>) {
-        if self.panel.isKeyWindow() {
-            // The panel holds keyboard focus, so it leaves at once for the keystroke to reach the app.
-            self.cancel_pending();
-            self.is_open.set(false);
-            self.sticky.set(false);
-            self.generation.set(self.generation.get().wrapping_add(1));
-            self.mask.removeAllAnimations();
-            self.set_shape(&self.target_shape());
-            self.open.setAlphaValue(0.0);
-            self.closed.setAlphaValue(1.0);
-            self.settle();
-            self.after_close();
-        } else {
+    /// Closes the panel if it has the keyboard, for the Command-V that follows a copy. Returns
+    /// whether it did.
+    pub fn return_keyboard(self: &Rc<Self>) -> bool {
+        let has_keyboard = self.panel.isKeyWindow();
+        if has_keyboard {
             self.close();
         }
+        has_keyboard
+    }
+
+    /// Closes the panel and sends the paste keystroke to the app the user was working in.
+    pub fn dismiss_for_paste(self: &Rc<Self>) {
+        self.close();
         clipboard::paste_soon();
     }
 
@@ -890,24 +903,32 @@ impl Notch {
         if self.drag_held.replace(false) {
             self.page_changed(Page::Shelf);
             self.recheck_hover();
-            self.lost_pointer.set(true);
-            self.look_for_pointer();
+            self.start_pointer_check();
         }
     }
 
     // AppKit reports a pointer that leaves only if it reported it entering, and during a drag it
     // does not. A pointer that lies still after the drop and then leaves would go unnoticed.
-    fn look_for_pointer(self: &Rc<Self>) {
+    fn start_pointer_check(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        let _ = after(1.0, move || {
+        let next = after(1.0, move || {
             if let Some(n) = weak.upgrade()
-                && n.lost_pointer.get()
                 && n.is_open.get()
             {
                 n.recheck_hover();
-                n.look_for_pointer();
+                n.start_pointer_check();
             }
         });
+        // Two checks at once would each put off the closing that the other one began.
+        if let Some(old) = self.pointer_check.borrow_mut().replace(next) {
+            old.invalidate();
+        }
+    }
+
+    fn stop_pointer_check(&self) {
+        if let Some(timer) = self.pointer_check.borrow_mut().take() {
+            timer.invalidate();
+        }
     }
 
     pub fn is_drag_held(&self) -> bool {

@@ -157,6 +157,13 @@ define_class!(
             self.handler().is_some_and(|h| h.accepts_keys())
         }
 
+        // AppKit asks this for a click, and by default gives the answer of acceptsFirstResponder. A
+        // click on a tab or a button leaves the keyboard with the app in front. Text fields take it.
+        #[unsafe(method(needsPanelToBecomeKey))]
+        fn needs_panel_to_become_key(&self) -> bool {
+            false
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, ev: &NSEvent) {
             let handled = self.handler().is_some_and(|h| h.key_down(self, ev));
@@ -332,11 +339,10 @@ define_class!(
 
     impl Panel {
         // Borderless windows refuse key status by default, which would block typing in the search
-        // field. A drag that lingers over a window makes it key, and that would take the keyboard
-        // away from the app in front.
+        // field.
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            !crate::app::app().is_drag_held()
+            crate::app::app().takes_keys(self)
         }
 
         #[unsafe(method(canBecomeMainWindow))]

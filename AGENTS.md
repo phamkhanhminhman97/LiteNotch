@@ -30,6 +30,7 @@ sh scripts/bundle.sh
 
 - Chạy bản thử với `LITENOTCH_DIR=/tmp/<thư mục>` để không đụng lịch sử thật, và `lite-notch ctl pause` khi không cần ghi. Bản thử vẫn ghi mọi thứ người dùng chép trong lúc nó chạy, nên xoá thư mục thử khi xong.
 - Xem giao diện bằng `ctl snapshot <file.png> [trang]`. Lệnh này không hiện gì lên màn hình. `ctl open` lấy bàn phím của người dùng, chỉ dùng khi cần.
+- `ctl snapshot`, `status` và `activate` chỉ chạy ở bản thử có `LITENOTCH_DIR`. Bản đã cài bỏ qua chúng, trừ khi bật khoá `developer`.
 - Bản debug chạy từ shell của agent thừa hưởng quyền Accessibility của app agent. Khi đó `ctl activate` gửi ⌘V thật vào app người dùng đang dùng. Tắt `pasteOnClick` hoặc chặn phím trước khi thử.
 - Không gửi phím giả lập ở mức hệ thống. Phím đó rơi vào app đang ở trước nếu panel không giữ bàn phím. Dùng `CGEvent.postToPid` để phím chỉ tới tiến trình LiteNotch.
 - Trước khi bấm hay kéo bằng con trỏ thật, kiểm rằng cửa sổ dưới con trỏ thuộc LiteNotch, như `scripts/dev/dragtest.swift` đang làm. Ngày 25/12/2026 bản thử đã tắt mà script vẫn kéo, và con trỏ kéo trúng một dấu trang trên Chrome của người dùng.

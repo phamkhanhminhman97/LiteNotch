@@ -16,13 +16,13 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSTimer};
 use crate::activity::{self, Activities, Activity, GREEN, ORANGE};
 use crate::agents::Agents;
 use crate::clipboard::Monitor;
-use crate::draw::{Rgba, contains};
+use crate::draw::{Rgba, is_on_screen};
 use crate::focus::Focus;
 use crate::hotkey;
 use crate::images::Cache;
 use crate::media::{self, Media};
-use crate::notch::{Notch, Page};
-use crate::objc::after;
+use crate::notch::{Geom, Notch, Page};
+use crate::objc::{Panel, after};
 use crate::power::Power;
 use crate::presence::{self, Presence};
 use crate::settings::{self, Flag};
@@ -123,8 +123,8 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
 
 fn watch_screens() {
     let block = RcBlock::new(|_: NonNull<NSNotification>| {
-        // Several notifications arrive for one change, so the rebuild waits for them to stop.
-        let timer = after(0.6, || app().rebuild_notches());
+        // Several notifications arrive for one change, so the app waits for them to stop.
+        let timer = after(0.6, || app().screens_changed());
         if let Some(old) = app().screen_timer.borrow_mut().replace(timer) {
             old.invalidate();
         }
@@ -145,7 +145,7 @@ impl App {
     fn prune(&self) {
         let cutoff = now() - settings::retention_days() * 86_400.0;
         self.store.prune(settings::max_items(), cutoff);
-        self.store.sweep_files();
+        self.store.sweep_files(now());
     }
 
     /// Creates one notch window per screen, or only for the main screen.
@@ -155,15 +155,32 @@ impl App {
         for old in old {
             old.teardown();
         }
-        let mut notches = Vec::new();
-        for (index, screen) in NSScreen::screens(self.mtm).iter().enumerate() {
-            if index == 0 || settings::get(Flag::AllDisplays) {
-                notches.push(Notch::new(self.mtm, &screen));
-            }
-        }
-        *self.notches.borrow_mut() = notches;
+        let screens = self.screens();
+        let notches = screens.iter().map(|geom| Notch::new(self.mtm, *geom));
+        *self.notches.borrow_mut() = notches.collect();
         self.activity_changed();
         self.check_full_screen();
+    }
+
+    /// The displays that get a notch, the main one first.
+    fn screens(&self) -> Vec<Geom> {
+        let count = if settings::get(Flag::AllDisplays) {
+            usize::MAX
+        } else {
+            1
+        };
+        let screens = NSScreen::screens(self.mtm);
+        screens.iter().take(count).map(|s| Geom::of(&s)).collect()
+    }
+
+    /// macOS also reports a change when only the brightness range of a display moved. A rebuild
+    /// would then take an open panel away, along with what was being typed.
+    fn screens_changed(&self) {
+        let (notches, screens) = (self.notch_list(), self.screens());
+        let fit = notches.iter().zip(&screens).all(|(n, geom)| n.fits(*geom));
+        if !fit || notches.len() != screens.len() {
+            self.rebuild_notches();
+        }
     }
 
     fn notch_list(&self) -> Vec<Rc<Notch>> {
@@ -174,8 +191,15 @@ impl App {
         self.notches.borrow().iter().any(|n| n.is_open())
     }
 
-    pub fn is_drag_held(&self) -> bool {
-        self.notches.borrow().iter().any(|n| n.is_drag_held())
+    /// Whether a notch window may have the keyboard. AppKit offers it to a closed one when the panel
+    /// on another display goes away, and to one that a drag lingers over. Both times it belongs to
+    /// the app in front.
+    pub fn takes_keys(&self, panel: &Panel) -> bool {
+        let notches = self.notches.borrow();
+        !notches.iter().any(|n| n.is_drag_held())
+            && notches
+                .iter()
+                .any(|n| n.is_open() && std::ptr::eq(&*n.panel, panel))
     }
 
     /// The notch on the screen under the mouse pointer, or the first one.
@@ -183,7 +207,7 @@ impl App {
         let mouse = NSEvent::mouseLocation();
         let list = self.notch_list();
         list.iter()
-            .find(|n| contains(n.geom.screen, mouse))
+            .find(|n| is_on_screen(n.geom.screen, mouse))
             .or(list.first())
             .cloned()
     }
@@ -195,14 +219,19 @@ impl App {
         if n.is_multiple_of(PRUNE_EVERY) {
             self.prune();
         }
+        self.confirm_copy();
+        for notch in self.notch_list() {
+            notch.clipboard_changed();
+        }
+    }
+
+    /// Says on the closed notch that something was copied.
+    pub fn confirm_copy(&self) {
         if settings::get(Flag::CopyFeedback) {
             self.activities.flash(
                 Activity::new("doc.on.clipboard.fill", Rgba::white(0.9), "Copied"),
                 1.2,
             );
-        }
-        for notch in self.notch_list() {
-            notch.clipboard_changed();
         }
     }
 
@@ -306,8 +335,9 @@ impl App {
 
     pub fn settings_changed(&self) {
         self.clip.sync();
-        // Applies the switch that shows or hides the agent indicator.
+        // These two apply the switches that show or hide their indicators.
         self.agents.refresh();
+        self.focus.refresh();
         for notch in self.notch_list() {
             notch.settings_changed();
         }
@@ -328,20 +358,23 @@ impl App {
 
     /// Handles a command sent by "lite-notch ctl".
     pub fn control(&self, command: &str) {
-        let mut words = command.split_whitespace();
-        // The rest of the line, for commands that take a path or a sentence.
-        let rest = command.split_once(' ').map_or("", |(_, rest)| rest.trim());
+        // The rest of the line can be a path or a sentence, with spaces in it.
+        let (command, rest) = command.split_once(' ').unwrap_or((command, ""));
+        let rest = rest.trim();
         let Some(notch) = self.active_notch() else {
             return;
         };
         let page = |name: &str| match name {
-            "ai" | "agents" => Page::Agents,
-            "media" => Page::Media,
-            "shelf" => Page::Shelf,
-            "focus" => Page::Focus,
-            _ => Page::Clipboard,
+            "clipboard" => Some(Page::Clipboard),
+            "ai" | "agents" => Some(Page::Agents),
+            "media" => Some(Page::Media),
+            "shelf" => Some(Page::Shelf),
+            "focus" => Some(Page::Focus),
+            _ => None,
         };
-        match words.next().unwrap_or("") {
+        match command {
+            // Any program can send a command, and these write a file or press keys.
+            "snapshot" | "status" | "activate" if !settings::takes_developer_commands() => {}
             "open" => notch.open(true),
             "peek" => notch.open(false),
             "close" => self.notch_list().iter().for_each(|n| n.close()),
@@ -349,19 +382,21 @@ impl App {
             // Builds the notch windows again, as after a display change.
             "reload" => self.rebuild_notches(),
             "pause" | "resume" => {
-                settings::set(Flag::Paused, command.starts_with("pause"));
+                settings::set(Flag::Paused, command == "pause");
                 self.settings_changed();
             }
             "page" => {
-                notch.set_page(page(words.next().unwrap_or("")));
+                notch.set_page(page(rest).unwrap_or(Page::Clipboard));
                 notch.open(false);
             }
             "snapshot" => {
-                let path = words.next().unwrap_or("/tmp/lite-notch.png");
-                if let Some(name) = words.next() {
-                    notch.set_page(page(name));
+                // The name of a page may follow the path.
+                let (path, name) = rest.rsplit_once(' ').unwrap_or((rest, ""));
+                let named = page(name);
+                if let Some(page) = named {
+                    notch.set_page(page);
                 }
-                notch.snapshot(path);
+                notch.snapshot(if named.is_some() { path } else { rest });
             }
             // Does what the Return key does in the open panel: pastes or copies the selected clip.
             "activate" => notch.activate_clip(),
@@ -383,7 +418,7 @@ impl App {
             "status" => {
                 let counts = self.store.counts();
                 let report = format!(
-                    "clipboard access: {}\npaste keystroke allowed: {}\nkeyboard shortcut registered: {}\ncapture paused: {}\nitems: {} ({} pinned)\nshelf: {}\nnotch windows: {}\npanel open: {}\nresting: {}\nagent sessions: {} (scanned {} times, last took {:.1} ms)\nplan limits: {}\nfocus timer: {:?}\nlive activity: {}\nbattery: {}\n",
+                    "clipboard access: {}\npaste keystroke allowed: {}\nkeyboard shortcut registered: {}\ncapture paused: {}\nitems: {} ({} pinned)\nshelf: {}\nnotch windows: {}\npanel open: {}\npanel has the keyboard: {}\nresting: {}\nagent sessions: {} (scanned {} times, last took {:.1} ms)\nplan limits: {}\nfocus timer: {:?}\nlive activity: {}\nbattery: {}\n",
                     crate::clipboard::access_name(),
                     crate::clipboard::can_paste(),
                     self.hotkey_registered.get(),
@@ -393,6 +428,7 @@ impl App {
                     self.store.shelf().len(),
                     self.notches.borrow().len(),
                     notch.is_open(),
+                    notch.panel.isKeyWindow(),
                     self.is_away(),
                     self.agents.sessions().len(),
                     self.agents.scans(),
@@ -410,12 +446,11 @@ impl App {
                         self.power.notices()
                     )),
                 );
-                let _ =
-                    std::fs::write(words.next().unwrap_or("/tmp/lite-notch-status.txt"), report);
+                let _ = std::fs::write(rest, report);
             }
             // Shows a sample live activity, to check how the closed notch draws it.
             "demo" => {
-                let sample = match words.next().unwrap_or("") {
+                let sample = match rest {
                     "caps" => Activity::new("capslock.fill", Rgba::WHITE, "ON"),
                     "battery" => Activity::new("bolt.fill", GREEN, "82%"),
                     "low" => Activity::new("battery.25percent", activity::RED, "10%"),

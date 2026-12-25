@@ -27,6 +27,8 @@ const SHORT_BREAK_MINUTES: u32 = 5;
 const LONG_BREAK_MINUTES: u32 = 15;
 /// Focus sessions before the break is a long one.
 const ROUND: u32 = 4;
+/// A round that rested this long is not continued. Friday's sessions do not count on Monday.
+const ROUND_GAP_SECONDS: f64 = 4.0 * 3600.0;
 /// How much the minus and plus buttons change the length of a focus session.
 const STEP_MINUTES: i32 = 5;
 /// A task that was just ticked keeps its place this long, so that the next one does not slide
@@ -59,7 +61,10 @@ impl Phase {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Run {
-    Idle,
+    Idle {
+        /// Unix time at which the timer stopped.
+        since: f64,
+    },
     /// Ends at this Unix time, so the count stays right after the Mac slept or the app restarted.
     Running {
         ends_at: f64,
@@ -84,7 +89,7 @@ impl Clock {
     fn new(minutes: u32) -> Clock {
         Clock {
             phase: Phase::Focus,
-            run: Run::Idle,
+            run: Run::Idle { since: 0.0 },
             done: 0,
             minutes,
         }
@@ -101,28 +106,35 @@ impl Clock {
 
     pub fn left(&self, now: f64) -> f64 {
         match self.run {
-            Run::Idle => self.length(),
-            Run::Running { ends_at } => (ends_at - now).max(0.0),
+            Run::Idle { .. } => self.length(),
+            Run::Running { ends_at } => (ends_at - now).clamp(0.0, self.length()),
             Run::Paused { left } => left,
         }
     }
 
     /// Starts, pauses or resumes.
     fn toggle(&mut self, now: f64) {
+        if matches!(self.run, Run::Idle { since } if now - since > ROUND_GAP_SECONDS) {
+            self.done = 0;
+        }
         self.run = match self.run {
             Run::Running { .. } => Run::Paused {
                 left: self.left(now),
             },
-            Run::Idle | Run::Paused { .. } => Run::Running {
+            Run::Idle { .. } | Run::Paused { .. } => Run::Running {
                 ends_at: now + self.left(now),
             },
         };
     }
 
-    /// Goes back to the start of a focus session.
-    fn stop(&mut self) {
+    /// Goes back to the start of a focus session. A long break ends the round, even one that was
+    /// cut short.
+    fn stop(&mut self, now: f64) {
+        if self.phase == Phase::LongBreak {
+            self.done = 0;
+        }
         self.phase = Phase::Focus;
-        self.run = Run::Idle;
+        self.run = Run::Idle { since: now };
     }
 
     /// Moves to the next phase. A break starts by itself, a focus session waits to be started.
@@ -139,15 +151,20 @@ impl Clock {
                 ends_at: at + self.length(),
             };
         } else {
-            if self.phase == Phase::LongBreak {
-                self.done = 0;
-            }
-            self.stop();
+            self.stop(at);
         }
     }
 
     /// Ends every phase whose time has passed. Returns the last of them and when it ended.
     fn tick(&mut self, now: f64) -> Option<(Phase, f64)> {
+        // More time left than the phase is long means that the clock of the Mac was set back.
+        if let Run::Running { ends_at } = self.run
+            && ends_at - now > self.length() + 1.0
+        {
+            self.run = Run::Running {
+                ends_at: now + self.length(),
+            };
+        }
         let mut ended = None;
         while let Run::Running { ends_at } = self.run
             && ends_at <= now
@@ -161,7 +178,7 @@ impl Clock {
     /// One line that decode reads back after a restart. The length has its own setting.
     fn encode(&self) -> String {
         let (run, value) = match self.run {
-            Run::Idle => ("idle", 0.0),
+            Run::Idle { since } => ("idle", since),
             Run::Running { ends_at } => ("running", ends_at),
             Run::Paused { left } => ("paused", left),
         };
@@ -179,7 +196,7 @@ impl Clock {
         let run = words.next()?;
         let value: f64 = words.next()?.parse().ok()?;
         let run = match run {
-            "idle" => Run::Idle,
+            "idle" => Run::Idle { since: value },
             "running" => Run::Running { ends_at: value },
             "paused" => Run::Paused { left: value },
             _ => return None,
@@ -254,7 +271,7 @@ impl Focus {
     }
 
     pub fn stop(&self) {
-        self.change(Clock::stop);
+        self.change(|clock| clock.stop(now()));
     }
 
     pub fn skip(&self) {
@@ -278,21 +295,26 @@ impl Focus {
     pub fn refresh(&self) {
         let now = now();
         let mut clock = self.clock.get();
-        if let Some((ended, at)) = clock.tick(now) {
+        let ended = clock.tick(now);
+        if clock != self.clock.get() {
             self.clock.set(clock);
             self.save();
-            // Opening the Mac in the morning must not ring for last night's timer.
-            if now - at < STALE_SECONDS {
-                announce(ended);
-            }
+        }
+        // Opening the Mac in the morning must not ring for last night's timer.
+        if let Some((ended, at)) = ended
+            && now - at < STALE_SECONDS
+        {
+            announce(ended);
         }
         let left = clock.left(now);
         let color = clock.phase.color();
         let app = app();
+        let shown = settings::get(Flag::FocusActivity);
         app.activities.set_standing(
             Standing::Focus,
             match clock.run {
-                Run::Idle => None,
+                _ if !shown => None,
+                Run::Idle { .. } => None,
                 Run::Running { .. } => Some(Activity::new("timer", color, short_text(left))),
                 Run::Paused { .. } => Some(Activity::new(
                     "pause.fill",
@@ -302,10 +324,11 @@ impl Focus {
             },
         );
         let next = matches!(clock.run, Run::Running { .. }).then(|| {
-            let wait = if app.is_away() {
+            let page_visible = self.page_visible.get();
+            let wait = if app.is_away() || !(shown || page_visible) {
                 left
             } else {
-                next_change(left, self.page_visible.get())
+                next_change(left, page_visible)
             };
             // The slack puts the wake-up just past the moment the text changes.
             let timer = after(wait + 0.02, || crate::app::app().focus.refresh());
@@ -320,12 +343,14 @@ impl Focus {
 }
 
 fn announce(ended: Phase) {
-    let activity = if ended == Phase::Focus {
-        Activity::new("cup.and.saucer.fill", GREEN, "Break")
-    } else {
-        Activity::new("timer", TOMATO, "Focus")
-    };
-    app().activities.alert(activity, 6.0);
+    if settings::get(Flag::FocusActivity) {
+        let activity = if ended == Phase::Focus {
+            Activity::new("cup.and.saucer.fill", GREEN, "Break")
+        } else {
+            Activity::new("timer", TOMATO, "Focus")
+        };
+        app().activities.alert(activity, 6.0);
+    }
     if settings::get(Flag::FocusSound)
         && let Some(sound) = NSSound::soundNamed(&ns("Glass"))
     {
@@ -458,7 +483,7 @@ impl Handler for RowsHandler {
 /// The buttons the timer has in its current state.
 fn buttons(clock: &Clock) -> Vec<(Button, NSRect)> {
     let mut out = vec![(Button::Toggle, rect(TIMER_X, 90.0, 86.0, 28.0))];
-    if clock.run == Run::Idle {
+    if matches!(clock.run, Run::Idle { .. }) {
         if clock.phase == Phase::Focus {
             out.push((Button::Less, rect(TIMER_X, 56.0, 24.0, 22.0)));
             out.push((Button::More, rect(TIMER_X + 86.0, 56.0, 24.0, 22.0)));
@@ -657,7 +682,7 @@ impl FocusPage {
         }
         let detail = Text::new(11.5, Rgba::white(0.5)).tabular();
         match clock.run {
-            Run::Idle => detail.center().draw(
+            Run::Idle { .. } => detail.center().draw(
                 &format!("{} min", clock.minutes),
                 rect(TIMER_X + 24.0, 59.0, 62.0, 16.0),
             ),
@@ -677,7 +702,7 @@ impl FocusPage {
                 Button::Toggle => {
                     fill_rrect(r, 14.0, color);
                     let label = match clock.run {
-                        Run::Idle => "Start",
+                        Run::Idle { .. } => "Start",
                         Run::Running { .. } => "Pause",
                         Run::Paused { .. } => "Resume",
                     };
@@ -781,8 +806,9 @@ mod tests {
         assert_eq!(clock.left(500.0), 1400.0);
         clock.toggle(500.0);
         assert_eq!(clock.left(600.0), 1300.0);
-        clock.stop();
-        assert_eq!((clock.run, clock.left(600.0)), (Run::Idle, 1500.0));
+        clock.stop(600.0);
+        assert_eq!(clock.run, Run::Idle { since: 600.0 });
+        assert_eq!(clock.left(600.0), 1500.0);
     }
 
     #[test]
@@ -806,9 +832,65 @@ mod tests {
             // The break runs by itself, and the next focus session waits.
             now += if long { 900.0 } else { 300.0 };
             assert!(clock.tick(now).is_some());
-            assert_eq!((clock.phase, clock.run), (Phase::Focus, Run::Idle));
+            let idle = Run::Idle { since: now };
+            assert_eq!((clock.phase, clock.run), (Phase::Focus, idle));
         }
         assert_eq!(clock.done, 0);
+    }
+
+    /// A clock with the given number of finished sessions, and the time at which it stands.
+    fn after_sessions(count: u32) -> (Clock, f64) {
+        let mut clock = Clock::new(25);
+        let mut now = 0.0;
+        for session in 1..=count {
+            clock.toggle(now);
+            now += 1500.0;
+            clock.tick(now);
+            if session < count {
+                now += 300.0;
+                clock.tick(now);
+            }
+        }
+        (clock, now)
+    }
+
+    #[test]
+    fn stopping_the_long_break_begins_a_new_round() {
+        let (mut clock, now) = after_sessions(ROUND);
+        assert_eq!(clock.phase, Phase::LongBreak);
+        clock.stop(now + 60.0);
+        assert_eq!(clock.done, 0);
+        clock.toggle(now + 60.0);
+        clock.tick(now + 1560.0);
+        assert_eq!((clock.phase, clock.done), (Phase::ShortBreak, 1));
+        // A short break is part of the round, whether or not it runs to its end.
+        clock.stop(now + 1600.0);
+        assert_eq!(clock.done, 1);
+    }
+
+    #[test]
+    fn a_round_is_not_continued_after_hours() {
+        let (mut clock, now) = after_sessions(3);
+        clock.stop(now);
+        let saved = clock.encode();
+        for (hours, done) in [(1.0, 3), (60.0, 0)] {
+            let mut clock = Clock::decode(&saved, 25).unwrap();
+            clock.toggle(now + hours * 3600.0);
+            assert_eq!(clock.done, done, "after {hours} hours");
+        }
+    }
+
+    #[test]
+    fn setting_the_clock_back_does_not_stretch_a_session() {
+        let mut clock = Clock::new(25);
+        clock.toggle(10_000.0);
+        assert_eq!(clock.tick(10_300.0), None);
+        assert_eq!(clock.left(10_300.0), 1200.0);
+        // An hour back. What was left before is not known here, so the session starts over at most.
+        let now = 10_300.0 - 3600.0;
+        assert_eq!(clock.left(now), 1500.0);
+        assert_eq!(clock.tick(now), None);
+        assert!(clock.tick(now + 1500.0).is_some());
     }
 
     #[test]
@@ -824,7 +906,8 @@ mod tests {
         let mut clock = Clock::new(25);
         clock.toggle(0.0);
         assert_eq!(clock.tick(10_000.0), Some((Phase::ShortBreak, 1800.0)));
-        assert_eq!((clock.phase, clock.run), (Phase::Focus, Run::Idle));
+        let idle = Run::Idle { since: 1800.0 };
+        assert_eq!((clock.phase, clock.run), (Phase::Focus, idle));
         assert_eq!(clock.done, 1);
         assert_eq!(clock.tick(20_000.0), None);
     }

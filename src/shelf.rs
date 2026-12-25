@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
@@ -9,7 +10,7 @@ use std::rc::{Rc, Weak};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSBorderType, NSEvent, NSFilePromiseReceiver,
@@ -82,6 +83,7 @@ impl Shelf {
     /// Puts files at the front of the shelf. The files stay where they are, except temporary ones,
     /// which macOS would delete under the shelf.
     pub fn add(&self, paths: &[String]) {
+        let store = &app().store;
         for path in paths {
             let kept = if is_temporary(path) {
                 own_copy(path)
@@ -92,7 +94,8 @@ impl Shelf {
                 && Path::new(&path).exists()
             {
                 let bookmark = bookmark(&path).map(|data| data.to_vec());
-                app().store.shelf_add(&path, bookmark.as_deref(), now());
+                let path = known_spelling(path, &store.shelf());
+                store.shelf_add(&path, bookmark.as_deref(), now());
             }
         }
         app().shelf_changed();
@@ -145,15 +148,14 @@ impl Shelf {
             pb.dataForType(&ns(TYPE_TIFF))
                 .and_then(|tiff| images::to_png(&tiff))
         });
-        let (Some(png), Some(folder)) = (png, new_folder()) else {
+        let Some(png) = png else {
             return false;
         };
-        let path = folder.join("Image.png").to_string_lossy().into_owned();
-        let written = png.writeToFile_atomically(&ns(&path), true);
-        if written {
-            self.add(&[path]);
-        }
-        written
+        let path = own_file(OsStr::new("Image.png"), |path| {
+            png.writeToFile_atomically(&ns(path), true)
+        });
+        self.add(path.as_slice());
+        path.is_some()
     }
 
     /// The items with what is known about their files, and the total size.
@@ -183,24 +185,32 @@ impl Shelf {
             .map(|item| (item.id, item.path, store.shelf_bookmark(item.id)))
             .collect();
         std::thread::spawn(move || {
-            let found = files
+            let seen = files
                 .into_iter()
                 .map(|(id, path, bookmark)| (id, look_for(path, bookmark.as_deref())))
                 .collect();
-            DispatchQueue::main().exec_async(move || app().shelf.looked(found));
+            DispatchQueue::main().exec_async(move || app().shelf.looked(seen));
         });
     }
 
-    fn looked(&self, found: HashMap<i64, Found>) {
+    fn looked(&self, seen: Vec<(i64, Look)>) {
         self.looking.set(false);
         let store = &app().store;
+        let mut found = HashMap::new();
+        for (id, look) in seen {
+            if let Some(bookmark) = look.bookmark {
+                store.shelf_set_bookmark(id, &bookmark);
+            }
+            found.insert(id, look.found);
+        }
         let mut has_new = false;
-        for item in store.shelf() {
+        let items = store.shelf();
+        for item in &items {
             match found.get(&item.id) {
                 Some(Found {
                     path: Some(path), ..
                 }) if *path != item.path => {
-                    store.shelf_moved(item.id, path);
+                    store.shelf_moved(item.id, &known_spelling(path.clone(), &items));
                 }
                 Some(_) => {}
                 None => has_new = true,
@@ -247,17 +257,42 @@ fn new_folder() -> Option<PathBuf> {
 }
 
 fn is_temporary(path: &str) -> bool {
-    path.contains("/TemporaryItems/") || (path.contains("/var/folders/") && path.contains("/T/"))
+    path.contains("/TemporaryItems/")
+        || (path.contains("/var/folders/") && path.contains("/T/"))
+        || (path.contains("/Library/Containers/") && path.contains("/Data/tmp/"))
+}
+
+/// Writes a file that only the shelf has. Returns its path, or None and leaves nothing behind.
+fn own_file(name: &OsStr, write: impl FnOnce(&str) -> bool) -> Option<String> {
+    let folder = new_folder()?;
+    let path = folder.join(name).to_string_lossy().into_owned();
+    if write(&path) {
+        return Some(path);
+    }
+    let _ = std::fs::remove_dir(folder);
+    None
 }
 
 fn own_copy(path: &str) -> Option<String> {
-    let to = new_folder()?.join(Path::new(path).file_name()?);
-    let to = to.to_string_lossy().into_owned();
     // The file manager also copies folders and packages.
-    NSFileManager::defaultManager()
-        .copyItemAtPath_toPath_error(&ns(path), &ns(&to))
-        .ok()?;
-    Some(to)
+    own_file(Path::new(path).file_name()?, |to| {
+        NSFileManager::defaultManager()
+            .copyItemAtPath_toPath_error(&ns(path), &ns(to))
+            .is_ok()
+    })
+}
+
+/// The path as the shelf already has it. An accent can be one character or two, and the same file
+/// arrives either way.
+fn known_spelling(path: String, items: &[ShelfItem]) -> String {
+    let composed = |path: &str| ns(path).precomposedStringWithCanonicalMapping();
+    let known = (!path.is_ascii())
+        .then(|| {
+            let wanted = composed(&path);
+            items.iter().find(|item| composed(&item.path) == wanted)
+        })
+        .flatten();
+    known.map_or(path, |item| item.path.clone())
 }
 
 /// Moves a file that only the shelf had to the Trash. Files that belong to the person stay.
@@ -282,21 +317,25 @@ fn bookmark(path: &str) -> Option<Retained<NSData>> {
         .ok()
 }
 
-fn resolve(bookmark: &[u8]) -> Option<String> {
+/// Finds the file of a bookmark. The flag says that the bookmark describes an older file or place
+/// and should be made again.
+fn resolve(bookmark: &[u8]) -> Option<(String, bool)> {
     let options =
         NSURLBookmarkResolutionOptions::WithoutUI | NSURLBookmarkResolutionOptions::WithoutMounting;
+    let mut stale = Bool::NO;
     let url = unsafe {
         NSURL::URLByResolvingBookmarkData_options_relativeToURL_bookmarkDataIsStale_error(
             &NSData::with_bytes(bookmark),
             options,
             None,
-            std::ptr::null_mut(),
+            &mut stale,
         )
     }
     .ok()?;
     let path = url.path()?.to_string();
-    // A file in the Trash was deleted as far as the shelf is concerned.
-    (Path::new(&path).exists() && !path.contains("/.Trash/")).then_some(path)
+    // A file in the Trash was deleted as far as the shelf is concerned. Other disks have their own.
+    let deleted = path.contains("/.Trash/") || path.contains("/.Trashes/");
+    (Path::new(&path).exists() && !deleted).then_some((path, stale.as_bool()))
 }
 
 /// Asks Quick Look for a picture of the file. The answer reaches the cache on the main thread.
@@ -350,18 +389,35 @@ struct Handoff(Retained<NSImage>);
 // SAFETY: the thread that made the image keeps no reference to it.
 unsafe impl Send for Handoff {}
 
+/// What one look at the disk brought.
+struct Look {
+    found: Found,
+    /// Takes the place of the stored bookmark, which no longer fits.
+    bookmark: Option<Vec<u8>>,
+}
+
 /// Finds a file at its path, or wherever it was moved or renamed to.
-fn look_for(path: String, bookmark: Option<&[u8]>) -> Found {
-    let path = if Path::new(&path).exists() {
-        Some(path)
-    } else {
-        objc2::rc::autoreleasepool(|_| bookmark.and_then(resolve))
-    };
-    let meta = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
-    Found {
-        path,
-        bytes: meta.filter(|m| m.is_file()).map_or(0, |m| m.len()),
-    }
+fn look_for(path: String, stored: Option<&[u8]>) -> Look {
+    objc2::rc::autoreleasepool(|_| {
+        let resolved = stored.and_then(resolve);
+        // Most programs save by putting a new file in the place of the old one. The bookmark still
+        // means the old one then, and would not find the new one under another name.
+        let fits = resolved.as_ref().is_some_and(|(_, stale)| !stale);
+        let path = if Path::new(&path).exists() {
+            Some(path)
+        } else {
+            resolved.map(|(path, _)| path)
+        };
+        let meta = path.as_ref().and_then(|path| std::fs::metadata(path).ok());
+        let renewed = path.as_deref().filter(|_| !fits).and_then(bookmark);
+        Look {
+            found: Found {
+                path,
+                bytes: meta.filter(|m| m.is_file()).map_or(0, |m| m.len()),
+            },
+            bookmark: renewed.map(|data| data.to_vec()),
+        }
+    })
 }
 
 fn file_url(path: &str) -> Retained<NSURL> {
@@ -980,22 +1036,78 @@ mod tests {
         assert!(is_temporary(
             "/Users/man/Library/TemporaryItems/shot/Screenshot.png"
         ));
+        assert!(is_temporary(
+            "/Users/man/Library/Containers/com.example.app/Data/tmp/export.pdf"
+        ));
+        assert!(!is_temporary(
+            "/Users/man/Library/Containers/com.example.app/Data/Documents/export.pdf"
+        ));
         assert!(!is_temporary("/Users/man/Desktop/report.pdf"));
         assert!(!is_temporary("/tmp/build.log"));
     }
 
+    /// A folder with one file in it, the path of that file, and its bookmark.
+    fn file_in(name: &str) -> (PathBuf, String, Vec<u8>) {
+        let name = format!("lite-notch-shelf-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("old.txt").to_string_lossy().into_owned();
+        std::fs::write(&path, "x").unwrap();
+        let mark = bookmark(&path).unwrap().to_vec();
+        (dir, path, mark)
+    }
+
     #[test]
     fn follows_a_renamed_file() {
-        let dir = std::env::temp_dir().join(format!("lite-notch-shelf-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (old, new) = (dir.join("old.txt"), dir.join("new.txt"));
-        std::fs::write(&old, "x").unwrap();
-        let mark = bookmark(&old.to_string_lossy()).unwrap().to_vec();
-        std::fs::rename(&old, &new).unwrap();
-        let found = resolve(&mark).unwrap();
+        let (dir, old, mark) = file_in("renamed");
+        std::fs::rename(&old, dir.join("new.txt")).unwrap();
+        let found = look_for(old.clone(), Some(&mark)).found.path.unwrap();
         assert!(found.ends_with("/new.txt"), "{found}");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(resolve(&mark), None);
+        assert_eq!(look_for(old, Some(&mark)).found.path, None);
+    }
+
+    #[test]
+    fn follows_a_file_that_was_saved_before_it_was_renamed() {
+        let (dir, old, mark) = file_in("saved");
+        assert!(look_for(old.clone(), Some(&mark)).bookmark.is_none());
+        // Editors write a new file and put it in the place of the old one.
+        std::fs::write(dir.join("draft"), "xy").unwrap();
+        std::fs::rename(dir.join("draft"), &old).unwrap();
+        let look = look_for(old.clone(), Some(&mark));
+        assert_eq!(
+            (look.found.path.as_ref(), look.found.bytes),
+            (Some(&old), 2)
+        );
+        let mark = look.bookmark.unwrap();
+        std::fs::rename(&old, dir.join("new.txt")).unwrap();
+        let found = look_for(old, Some(&mark)).found.path.unwrap();
+        assert!(found.ends_with("/new.txt"), "{found}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_the_trash_of_another_disk_is_gone() {
+        let (dir, old, mark) = file_in("trash");
+        let trash = dir.join(".Trashes/501");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::rename(&old, trash.join("old.txt")).unwrap();
+        assert_eq!(look_for(old, Some(&mark)).found.path, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_with_accents_is_the_same_file_in_both_spellings() {
+        let item = |path: &str| ShelfItem {
+            id: 1,
+            path: path.to_string(),
+            missing: false,
+        };
+        let (composed, apart) = ("/a/\u{e0}.txt", "/a/a\u{300}.txt");
+        let known = |path: &str, items: &[ShelfItem]| known_spelling(path.to_string(), items);
+        assert_eq!(known(composed, &[item("/b"), item(apart)]), apart);
+        assert_eq!(known(apart, &[item(composed)]), composed);
+        assert_eq!(known(composed, &[item("/a/a.txt")]), composed);
     }
 
     #[test]

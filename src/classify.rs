@@ -275,9 +275,24 @@ pub fn fmt_bytes(n: u64) -> String {
     }
 }
 
-/// FNV-1a over the data. Large blobs are sampled at both ends, with the length mixed in.
+/// Takes apart the paths of a Files item, which a line break separates. A name may contain line
+/// breaks itself, but only a new path begins with a slash after one.
+pub fn split_paths(text: &str) -> Vec<&str> {
+    let mut paths = Vec::new();
+    let mut start = 0;
+    for (at, _) in text.match_indices("\n/") {
+        paths.push(&text[start..at]);
+        start = at + 1;
+    }
+    paths.push(&text[start..]);
+    paths.retain(|path| !path.is_empty());
+    paths
+}
+
+/// FNV-1a over the data. Blobs above a megabyte, which is more than any text in the history, are
+/// sampled at both ends, with the length mixed in.
 pub fn content_hash(tag: u8, data: &[u8]) -> i64 {
-    const WINDOW: usize = 128 * 1024;
+    const WINDOW: usize = 512 * 1024;
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for b in bytes {
@@ -299,6 +314,19 @@ pub fn content_hash(tag: u8, data: &[u8]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_break_in_a_file_name_does_not_split_it() {
+        let paths = [
+            "/a/two\n\nbreaks.txt",
+            "/b/Icon\r",
+            "/b/plain.txt",
+            "/c/end\n",
+        ];
+        assert_eq!(split_paths(&paths.join("\n")), paths);
+        assert_eq!(split_paths("/one"), ["/one"]);
+        assert_eq!(split_paths(""), [""; 0]);
+    }
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 0.005
@@ -423,10 +451,15 @@ mod tests {
         assert_eq!(content_hash(0, b"abc"), content_hash(0, b"abc"));
         assert_ne!(content_hash(0, b"abc"), content_hash(1, b"abc"));
         assert_ne!(content_hash(0, b"abc"), content_hash(0, b"abd"));
-        let big_a = vec![7u8; 600_000];
+        // One digit in the middle of a long configuration file.
+        let long = vec![7u8; 1_000_000];
+        let mut edited = long.clone();
+        edited[500_000] = 8;
+        assert_ne!(content_hash(0, &long), content_hash(0, &edited));
+        let big_a = vec![7u8; 1_600_000];
         let mut big_b = big_a.clone();
-        big_b[599_999] = 8;
+        big_b[1_599_999] = 8;
         assert_ne!(content_hash(3, &big_a), content_hash(3, &big_b));
-        assert_ne!(content_hash(3, &big_a), content_hash(3, &big_a[..599_999]));
+        assert_ne!(content_hash(3, &big_a), content_hash(3, &big_a[1..]));
     }
 }

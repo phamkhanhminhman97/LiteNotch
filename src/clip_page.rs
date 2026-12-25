@@ -13,7 +13,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSURL};
 
 use crate::app::{app, now};
 use crate::classify::{
-    Kind, fmt_bytes, link_host, looks_like_code, parse_color, parse_query, rel_time,
+    Kind, fmt_bytes, link_host, looks_like_code, parse_color, parse_query, rel_time, split_paths,
 };
 use crate::clipboard;
 use crate::draw::{
@@ -364,7 +364,13 @@ impl ClipPage {
     }
 
     fn copy(&self, item: &Item) {
-        if clipboard::copy_item(item.id, item.kind) {
+        if !clipboard::copy_item(item.id, item.kind) {
+            return;
+        }
+        // With the keyboard still here, the Command-V that comes next would paste into the search.
+        if self.notch.upgrade().is_some_and(|n| n.return_keyboard()) {
+            app().confirm_copy();
+        } else {
             self.copied.set(Some(item.id));
             self.reload();
         }
@@ -376,7 +382,9 @@ impl ClipPage {
     }
 
     fn open_link(&self, item: &Item) {
-        let text = item.text.trim();
+        // The text of a card may be cut.
+        let text = app().store.full_text(item.id).unwrap_or_default();
+        let text = text.trim();
         let address = if text.contains("://") || text.starts_with("mailto:") {
             text.to_string()
         } else {
@@ -388,8 +396,7 @@ impl ClipPage {
     }
 
     fn reveal(&self, item: &Item) {
-        let paths: Vec<String> = item.text.lines().map(str::to_string).collect();
-        clipboard::reveal(&paths);
+        clipboard::reveal(&split_paths(&item.text));
     }
 
     /// Drags a card into another app, as the text, link, picture or files it holds.
@@ -408,8 +415,12 @@ impl ClipPage {
         };
         let text = store.full_text(item.id).unwrap_or_default();
         let writers: Vec<Writer> = match item.kind {
-            Kind::Image => vec![file(&store.image_path(item.id).to_string_lossy())],
-            Kind::Files => text.lines().map(file).collect(),
+            Kind::Image => store
+                .image_to_drag(item.id, now())
+                .map(|path| file(&path.to_string_lossy()))
+                .into_iter()
+                .collect(),
+            Kind::Files => split_paths(&text).into_iter().map(file).collect(),
             Kind::Text | Kind::Link | Kind::Color => {
                 vec![ProtocolObject::from_retained(ns(&text))]
             }
@@ -429,7 +440,7 @@ impl ClipPage {
         let store = &app().store;
         store.delete(item.id);
         if item.kind == Kind::Image {
-            store.sweep_files();
+            store.sweep_files(now());
         }
         self.reload();
     }
@@ -666,7 +677,7 @@ impl ClipPage {
                     );
                 }
                 Kind::Files => {
-                    let paths: Vec<&str> = item.text.lines().collect();
+                    let paths = split_paths(&item.text);
                     let first = paths.first().copied().unwrap_or("");
                     draw_image(
                         &app().cache.file_icon(first),

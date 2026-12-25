@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Result, params, params_from_iter};
@@ -9,11 +10,19 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, Result, params, params_
 use crate::classify::{Kind, Query};
 
 const FILE: &str = "history.sqlite";
+/// Holds the copies of images that were dragged into other apps, each in a folder named after the
+/// time of the drag in milliseconds.
+const DRAGGED: &str = "dragged";
+/// How long such a copy is kept while nobody changes it.
+const DRAGGED_SECONDS: f64 = 7.0 * 86_400.0;
 /// Characters of text loaded for a card. The full text is read again when pasting.
 const PREVIEW_CHARS: usize = 600;
 /// Files the shelf holds. Adding more takes the oldest ones off.
 const MAX_SHELF: i64 = 60;
-const MAX_TASK_CHARS: usize = 200;
+const MAX_TASK_CHARS: usize = 2000;
+/// How long a write waits for a program that has the database locked. The app stands still
+/// meanwhile.
+const LOCK_WAIT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -70,7 +79,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the database. One that SQLite cannot read is renamed and kept, and a new one starts.
+    /// Opens the database. One that SQLite cannot read is renamed and kept along with the files it
+    /// lists, and a new one starts.
     pub fn open(dir: &Path) -> Result<Store> {
         let opened = Store::open_file(dir);
         let damaged = opened.as_ref().err().is_some_and(|error| {
@@ -82,12 +92,18 @@ impl Store {
         if !damaged {
             return opened;
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        for suffix in ["", "-wal", "-shm"] {
-            let name = format!("{FILE}{suffix}");
-            let _ = std::fs::rename(dir.join(&name), dir.join(format!("damaged-{stamp}-{name}")));
+        let (log, index) = (format!("{FILE}-wal"), format!("{FILE}-shm"));
+        // The new database does not know the old pictures, so sweep_files would delete any that
+        // stayed behind. The folders therefore go first, and nothing starts over without them.
+        for name in ["images", "thumbs", "shelf", FILE, &log, &index] {
+            let from = dir.join(name);
+            let aside = dir.join(format!("damaged-{stamp}-{name}"));
+            if from.exists() && std::fs::rename(from, aside).is_err() {
+                return opened;
+            }
         }
         Store::open_file(dir)
     }
@@ -97,8 +113,22 @@ impl Store {
             let _ = std::fs::create_dir_all(dir.join(sub));
         }
         let conn = Connection::open(dir.join(FILE))?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
-        Store::with_connection(conn, dir.to_path_buf())
+        conn.busy_timeout(LOCK_WAIT)?;
+        // Without secure_delete, deleted text stays readable in the file.
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+        )?;
+        let store = Store::with_connection(conn, dir.to_path_buf())?;
+        // Up to 0.2.0 deleted text stayed in unused pages, so an older file is written anew once.
+        // Without enough room on the disk that waits until the next launch.
+        let version = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0));
+        if version == Ok(0) {
+            let _ = store.conn.execute_batch("VACUUM; PRAGMA user_version = 1;");
+            store.empty_log();
+        }
+        Ok(store)
     }
 
     #[cfg(test)]
@@ -165,9 +195,11 @@ impl Store {
             )
             .optional()?;
         if let Some(id) = existing {
+            // The same words may have been copied with other formatting this time.
             self.conn.execute(
-                "UPDATE items SET ts = ?1, app_id = ?2, app_name = ?3 WHERE id = ?4",
-                params![new.ts, new.app_id, new.app_name, id],
+                "UPDATE items SET ts = ?1, app_id = ?2, app_name = ?3, rtf = ?4, html = ?5
+                 WHERE id = ?6",
+                params![new.ts, new.app_id, new.app_name, new.rtf, new.html, id],
             )?;
             return Ok((id, true));
         }
@@ -190,10 +222,13 @@ impl Store {
         Ok((self.conn.last_insert_rowid(), false))
     }
 
-    /// Newest first. The text of each item is cut to a preview length.
+    /// Newest first. Text is cut to a preview length, except for the paths of copied files.
     pub fn list(&self, query: &Query, limit: usize) -> Vec<Item> {
         let mut sql = format!(
-            "SELECT id, kind, ts, app_id, substr(text, 1, {PREVIEW_CHARS}), bytes, pinned FROM items WHERE 1 = 1"
+            "SELECT id, kind, ts, app_id,
+             CASE kind WHEN {} THEN text ELSE substr(text, 1, {PREVIEW_CHARS}) END,
+             bytes, pinned FROM items WHERE 1 = 1",
+            Kind::Files as i64
         );
         let mut args: Vec<Value> = Vec::new();
         if !query.kinds.is_empty() {
@@ -280,6 +315,12 @@ impl Store {
         let _ = self
             .conn
             .execute("DELETE FROM items WHERE id = ?1", params![id]);
+        self.empty_log();
+    }
+
+    /// Moves everything out of SQLite's write-ahead log, which still holds what was just deleted.
+    fn empty_log(&self) {
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
     }
 
     pub fn counts(&self) -> Counts {
@@ -328,9 +369,12 @@ impl Store {
     }
 
     pub fn clear_unpinned(&self) -> usize {
-        self.conn
+        let cleared = self
+            .conn
             .execute("DELETE FROM items WHERE pinned = 0", [])
-            .unwrap_or(0)
+            .unwrap_or(0);
+        self.empty_log();
+        cleared
     }
 
     /// Files on the shelf, the newest first.
@@ -357,10 +401,16 @@ impl Store {
              ON CONFLICT(path) DO UPDATE SET bookmark = ?2, ts = ?3, removed = NULL",
             params![path, bookmark, ts],
         );
+        self.shelf_make_room();
+    }
+
+    /// Takes the oldest files off a shelf that holds too many. Undo does not offer them again,
+    /// which the time zero tells.
+    fn shelf_make_room(&self) {
         let _ = self.conn.execute(
-            "UPDATE shelf SET removed = ?1 WHERE removed IS NULL AND id NOT IN
-             (SELECT id FROM shelf WHERE removed IS NULL ORDER BY ts DESC, id DESC LIMIT ?2)",
-            params![ts, MAX_SHELF],
+            "UPDATE shelf SET removed = 0 WHERE removed IS NULL AND id NOT IN
+             (SELECT id FROM shelf WHERE removed IS NULL ORDER BY ts DESC, id DESC LIMIT ?1)",
+            params![MAX_SHELF],
         );
     }
 
@@ -375,6 +425,13 @@ impl Store {
             .flatten()
     }
 
+    pub fn shelf_set_bookmark(&self, id: i64, bookmark: &[u8]) {
+        let _ = self.conn.execute(
+            "UPDATE shelf SET bookmark = ?1 WHERE id = ?2",
+            params![bookmark, id],
+        );
+    }
+
     /// The file was found at a new path.
     pub fn shelf_moved(&self, id: i64, path: &str) {
         let _ = self.conn.execute(
@@ -385,12 +442,14 @@ impl Store {
 
     /// Marks items as removed at the given time. They stay in the table so they can come back.
     pub fn shelf_remove(&self, ids: &[i64], ts: f64) {
-        for id in ids {
-            let _ = self.conn.execute(
-                "UPDATE shelf SET removed = ?1 WHERE id = ?2",
-                params![ts, id],
-            );
-        }
+        let ids: Vec<String> = ids.iter().map(i64::to_string).collect();
+        let _ = self.conn.execute(
+            &format!(
+                "UPDATE shelf SET removed = ?1 WHERE id IN ({})",
+                ids.join(",")
+            ),
+            params![ts],
+        );
     }
 
     pub fn shelf_has_removed(&self, since: f64) -> bool {
@@ -403,8 +462,12 @@ impl Store {
             .unwrap_or(false)
     }
 
+    /// Puts back what was removed, as far as there is room.
     pub fn shelf_restore_removed(&self) {
-        let _ = self.conn.execute("UPDATE shelf SET removed = NULL", []);
+        let _ = self
+            .conn
+            .execute("UPDATE shelf SET removed = NULL WHERE removed > 0", []);
+        self.shelf_make_room();
     }
 
     /// Deletes the removed items and returns their paths.
@@ -501,15 +564,34 @@ impl Store {
         );
     }
 
-    /// Removes image and thumbnail files whose item no longer exists.
-    pub fn sweep_files(&self) {
-        let ids: HashSet<i64> = match self.conn.prepare("SELECT id FROM items WHERE kind = ?1") {
-            Ok(mut stmt) => match stmt.query_map(params![Kind::Image as i64], |row| row.get(0)) {
-                Ok(rows) => rows.filter_map(Result::ok).collect(),
-                Err(_) => return,
-            },
-            Err(_) => return,
-        };
+    /// Makes a copy of an image for another app. Programs save their changes to the file they were
+    /// given, and those must not reach the history.
+    pub fn image_to_drag(&self, id: i64, now: f64) -> Option<PathBuf> {
+        let stamp = (now * 1000.0) as u64;
+        let folder = self.dir.join(DRAGGED).join(stamp.to_string());
+        std::fs::create_dir_all(&folder).ok()?;
+        let copy = folder.join("Image.png");
+        std::fs::copy(self.image_path(id), &copy).ok()?;
+        // As long as the file keeps this time, nobody has changed it.
+        let file = std::fs::File::options().write(true).open(&copy).ok()?;
+        file.set_modified(UNIX_EPOCH + Duration::from_millis(stamp))
+            .ok()?;
+        Some(copy)
+    }
+
+    /// Removes image and thumbnail files whose item no longer exists, and old copies of dragged
+    /// images.
+    pub fn sweep_files(&self, now: f64) {
+        self.sweep_dragged(now);
+        let ids: Result<HashSet<i64>> = self
+            .conn
+            .prepare("SELECT id FROM items WHERE kind = ?1")
+            .and_then(|mut stmt| {
+                stmt.query_map(params![Kind::Image as i64], |row| row.get(0))?
+                    .collect()
+            });
+        // A list that broke off would cost the pictures of all items after that point.
+        let Ok(ids) = ids else { return };
         for sub in ["images", "thumbs"] {
             let Ok(entries) = std::fs::read_dir(self.dir.join(sub)) else {
                 continue;
@@ -523,6 +605,29 @@ impl Store {
                 if id.is_none_or(|id| !ids.contains(&id)) {
                     let _ = std::fs::remove_file(path);
                 }
+            }
+        }
+    }
+
+    /// Removes the copies nobody changed. A folder where something was edited or added belongs to
+    /// the person.
+    fn sweep_dragged(&self, now: f64) {
+        let folders = std::fs::read_dir(self.dir.join(DRAGGED));
+        for folder in folders.into_iter().flatten().flatten() {
+            let stamp = folder.file_name().to_str().and_then(|s| s.parse().ok());
+            let Some(stamp) = stamp.map(Duration::from_millis) else {
+                continue;
+            };
+            if now - stamp.as_secs_f64() < DRAGGED_SECONDS {
+                continue;
+            }
+            let untouched = |file: std::fs::DirEntry| {
+                let modified = file.metadata().and_then(|meta| meta.modified());
+                modified.is_ok_and(|time| time == UNIX_EPOCH + stamp)
+            };
+            let files = std::fs::read_dir(folder.path());
+            if files.is_ok_and(|mut files| files.all(|file| file.is_ok_and(untouched))) {
+                let _ = std::fs::remove_dir_all(folder.path());
             }
         }
     }
@@ -545,6 +650,20 @@ fn like_pattern(fragment: &str) -> String {
 mod tests {
     use super::*;
     use crate::classify::{content_hash, parse_query};
+
+    fn scratch(name: &str) -> PathBuf {
+        let name = format!("lite-notch-store-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn add_image(store: &Store, ts: f64) -> i64 {
+        let id = add(store, Kind::Image, ts, "Photos", &format!("image {ts}"));
+        std::fs::write(store.image_path(id), "png").unwrap();
+        std::fs::write(store.thumb_path(id), "jpg").unwrap();
+        id
+    }
 
     fn add(store: &Store, kind: Kind, ts: f64, app: &str, text: &str) -> i64 {
         let lower = text.to_lowercase();
@@ -706,18 +825,168 @@ mod tests {
 
     #[test]
     fn a_damaged_database_is_kept_aside() {
-        let dir = std::env::temp_dir().join(format!("lite-notch-store-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("damaged");
+        let store = Store::open(&dir).unwrap();
+        let id = add_image(&store, 1.0);
+        drop(store);
+        std::fs::create_dir_all(dir.join("shelf/1-0")).unwrap();
+        std::fs::write(dir.join("shelf/1-0/photo.heic"), "kept").unwrap();
         std::fs::write(dir.join(FILE), "not a database, just some text".repeat(40)).unwrap();
+
         let store = Store::open(&dir).unwrap();
         assert!(store.add_task("works again", 0.0));
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(names.iter().any(|n| n.starts_with("damaged-")), "{names:?}");
+        // The app tidies up right after it opened the database.
+        store.sweep_files(0.0);
+        let kept = |name: &str| {
+            let entries = std::fs::read_dir(&dir).unwrap().flatten();
+            let mut aside = entries.filter(|entry| {
+                let entry = entry.file_name().to_string_lossy().into_owned();
+                entry.starts_with("damaged-") && entry.ends_with(&format!("-{name}"))
+            });
+            aside.next().map(|entry| entry.path())
+        };
+        assert!(kept(FILE).is_some());
+        let picture = kept("images").unwrap().join(format!("{id}.png"));
+        assert_eq!(std::fs::read(picture).unwrap(), b"png");
+        assert!(kept("shelf").unwrap().join("1-0/photo.heic").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_list_read_in_part_costs_no_pictures() {
+        let dir = scratch("bad-page");
+        let store = Store::open(&dir).unwrap();
+        let mut pictures = Vec::new();
+        for n in 0..400 {
+            if n % 20 == 0 {
+                pictures.push(add_image(&store, f64::from(n)));
+            } else {
+                let text = format!("{n} {}", "word ".repeat(60));
+                add(&store, Kind::Text, f64::from(n), "Notes", &text);
+            }
+        }
+        drop(store);
+        // Overwrites the header of one leaf page in the middle of the table.
+        let mut bytes = std::fs::read(dir.join(FILE)).unwrap();
+        let page = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+        let middle = b"205 word ";
+        let hit = bytes
+            .windows(middle.len())
+            .enumerate()
+            .filter(|(_, part)| part == middle)
+            .map(|(at, _)| at / page * page)
+            .find(|start| bytes[*start] == 0x0D)
+            .unwrap();
+        bytes[hit..hit + 64].fill(0xAB);
+        std::fs::write(dir.join(FILE), bytes).unwrap();
+
+        let store = Store::open(&dir).unwrap();
+        store.sweep_files(0.0);
+        let left = pictures.iter().filter(|id| store.image_path(**id).exists());
+        assert_eq!(left.count(), pictures.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_dragged_image_is_a_copy_that_stays_once_changed() {
+        const DAY: f64 = 86_400.0;
+        let dir = scratch("dragged");
+        let store = Store::open(&dir).unwrap();
+        let id = add_image(&store, 1.0);
+        let start = 1_798_190_333.125;
+        let drag = |at: f64| store.image_to_drag(id, at).unwrap();
+        let (untouched, edited, joined) = (drag(start), drag(start + 1.0), drag(start + 2.0));
+        std::fs::write(&edited, "drawn on").unwrap();
+        std::fs::write(joined.with_file_name("export.jpg"), "another").unwrap();
+        assert_eq!(std::fs::read(store.image_path(id)).unwrap(), b"png");
+
+        store.sweep_files(start + DAY);
+        assert!(untouched.exists());
+        store.delete(id);
+        store.sweep_files(start + 8.0 * DAY);
+        assert!(!store.image_path(id).exists());
+        assert!(!untouched.parent().unwrap().exists());
+        assert_eq!(std::fs::read(&edited).unwrap(), b"drawn on");
+        assert!(joined.exists() && joined.with_file_name("export.jpg").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deleted_text_is_gone_from_the_disk() {
+        let dir = scratch("deleted");
+        let store = Store::open(&dir).unwrap();
+        let secret = b"not-a-real-key-4242";
+        let on_disk = || {
+            let files = std::fs::read_dir(&dir).unwrap().flatten();
+            files
+                .filter_map(|entry| std::fs::read(entry.path()).ok())
+                .any(|bytes| bytes.windows(secret.len()).any(|part| part == secret))
+        };
+        let secret = std::str::from_utf8(secret).unwrap();
+        for (n, text) in [secret.to_string(), format!("{secret} ").repeat(3000)]
+            .iter()
+            .enumerate()
+        {
+            let id = add(&store, Kind::Text, n as f64, "Safari", text);
+            assert!(on_disk());
+            store.delete(id);
+            assert!(!on_disk(), "delete, {} bytes", text.len());
+            add(&store, Kind::Text, n as f64, "Safari", text);
+            store.clear_unpinned();
+            assert!(!on_disk(), "clear, {} bytes", text.len());
+        }
+        // What an older version deleted goes when the file is opened for the first time.
+        store
+            .conn
+            .execute_batch("PRAGMA secure_delete = OFF; PRAGMA user_version = 0;")
+            .unwrap();
+        add(
+            &store,
+            Kind::Text,
+            9.0,
+            "Safari",
+            &format!("{secret} ").repeat(3000),
+        );
+        store.clear_unpinned();
+        drop(store);
+        assert!(on_disk());
+        drop(Store::open(&dir).unwrap());
+        assert!(!on_disk());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copying_again_takes_the_formatting_of_the_last_copy() {
+        let store = Store::in_memory();
+        let copy = |ts: f64, rtf: Option<&[u8]>| {
+            let new = NewItem {
+                kind: Kind::Text,
+                ts,
+                app_id: "a",
+                app_name: "A",
+                text: "bold",
+                search: "bold",
+                hash: 1,
+                bytes: 4,
+                rtf,
+                html: None,
+            };
+            store.insert(&new).unwrap().0
+        };
+        let id = copy(1.0, None);
+        assert_eq!(copy(2.0, Some(b"{\\rtf1 bold}")), id);
+        assert!(store.rich(id).0.is_some());
+        copy(3.0, None);
+        assert_eq!(store.rich(id), (None, None));
+    }
+
+    #[test]
+    fn a_list_of_files_is_not_cut() {
+        let store = Store::in_memory();
+        let paths: Vec<String> = (0..80).map(|n| format!("/Users/a/photo {n}.jpg")).collect();
+        add(&store, Kind::Files, 1.0, "Finder", &paths.join("\n"));
+        let text = store.list(&Query::default(), 1).remove(0).text;
+        assert_eq!(text.lines().count(), paths.len());
     }
 
     #[test]
@@ -757,6 +1026,21 @@ mod tests {
         let items = store.shelf();
         assert_eq!(items.len() as i64, MAX_SHELF);
         assert_eq!(items.last().unwrap().path, "/2");
+        // Making room is not a removal that Undo would take back.
+        assert!(!store.shelf_has_removed(1.0));
+        store.shelf_restore_removed();
+        assert_eq!(store.shelf().len() as i64, MAX_SHELF);
+
+        // Files that came after a removal count too when it is undone.
+        let all: Vec<i64> = items.iter().map(|item| item.id).collect();
+        store.shelf_remove(&all, 100.0);
+        store.shelf_add("/new", None, 101.0);
+        store.shelf_restore_removed();
+        let items = store.shelf();
+        assert_eq!(
+            (items.len() as i64, items[0].path.as_str()),
+            (MAX_SHELF, "/new")
+        );
     }
 
     #[test]
@@ -774,6 +1058,11 @@ mod tests {
     fn tasks_list_open_ones_first_and_hide_old_completed_ones() {
         let store = Store::in_memory();
         assert!(!store.add_task("   ", 0.0));
+        let link = format!("https://example.com/?key={}", "x".repeat(400));
+        assert!(store.add_task(&link, 0.0));
+        assert_eq!(store.tasks(0.0)[0].text, link);
+        store.remove_task(store.tasks(0.0)[0].id, 1.0);
+        store.prune_tasks(0.0);
         for (i, text) in ["  buy   milk ", "ship", "call"].iter().enumerate() {
             assert!(store.add_task(text, i as f64));
         }

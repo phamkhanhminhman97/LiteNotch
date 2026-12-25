@@ -1,5 +1,7 @@
 //! Preferences stored in NSUserDefaults.
 
+use std::ops::RangeInclusive;
+
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_foundation::{NSMutableDictionary, NSNumber, NSString, NSUserDefaults};
@@ -16,6 +18,7 @@ pub enum Flag {
     AgentActivity,
     LimitActivity,
     MusicActivity,
+    FocusActivity,
     FocusSound,
     HideInFullScreen,
 }
@@ -33,6 +36,7 @@ impl Flag {
             Flag::AgentActivity => "activity.agents",
             Flag::LimitActivity => "activity.limits",
             Flag::MusicActivity => "activity.music",
+            Flag::FocusActivity => "activity.focus",
             Flag::FocusSound => "focus.sound",
             Flag::HideInFullScreen => "hideInFullScreen",
         }
@@ -42,7 +46,7 @@ impl Flag {
         self != Flag::Paused
     }
 
-    const ALL: [Flag; 12] = [
+    const ALL: [Flag; 13] = [
         Flag::Paused,
         Flag::PasteOnClick,
         Flag::HoverOpen,
@@ -53,6 +57,7 @@ impl Flag {
         Flag::AgentActivity,
         Flag::LimitActivity,
         Flag::MusicActivity,
+        Flag::FocusActivity,
         Flag::FocusSound,
         Flag::HideInFullScreen,
     ];
@@ -64,6 +69,7 @@ const HOTKEY_CODE: &str = "hotkey.keyCode";
 const HOTKEY_MODIFIERS: &str = "hotkey.modifiers";
 const FOCUS_MINUTES: &str = "focus.minutes";
 const FOCUS_STATE: &str = "focus.state";
+const DEVELOPER: &str = "developer";
 /// The V key with Command and Shift, in Carbon terms.
 pub const DEFAULT_HOTKEY: (u32, u32) = (9, 256 + 512);
 
@@ -110,16 +116,28 @@ pub fn set(flag: Flag, value: bool) {
     defaults().setBool_forKey(value, &NSString::from_str(flag.key()));
 }
 
+/// Whether "lite-notch ctl" may write files and press keys. A test instance with a folder of its
+/// own always takes these commands.
+pub fn takes_developer_commands() -> bool {
+    std::env::var_os("LITENOTCH_DIR").is_some()
+        || defaults().boolForKey(&NSString::from_str(DEVELOPER))
+}
+
+/// A number in the given range. Zero stands for the upper end, because someone who sets it wants no
+/// limit.
+fn limit(key: &str, range: RangeInclusive<isize>) -> isize {
+    match defaults().integerForKey(&NSString::from_str(key)) {
+        0 => *range.end(),
+        n => n.clamp(*range.start(), *range.end()),
+    }
+}
+
 pub fn max_items() -> usize {
-    defaults()
-        .integerForKey(&NSString::from_str(MAX_ITEMS))
-        .clamp(20, 5000) as usize
+    limit(MAX_ITEMS, 20..=5000) as usize
 }
 
 pub fn retention_days() -> f64 {
-    defaults()
-        .integerForKey(&NSString::from_str(RETENTION_DAYS))
-        .clamp(1, 3650) as f64
+    limit(RETENTION_DAYS, 1..=3650) as f64
 }
 
 pub fn hotkey_code() -> u32 {

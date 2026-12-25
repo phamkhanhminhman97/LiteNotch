@@ -98,7 +98,8 @@ impl Agents {
     }
 
     // Scans often while the list is on screen, less often while only the closed notch shows
-    // the count, and never while nothing displays the sessions or nobody can see the screen.
+    // the count, once a minute while only the plan limits are watched, and never while nobody
+    // can see the screen.
     fn schedule(&self) {
         let interval = if app().is_away() {
             0.0
@@ -110,6 +111,8 @@ impl Agents {
             } else {
                 CLOSED_POLL_SECONDS
             }
+        } else if settings::get(Flag::LimitActivity) {
+            LIMITS_SECONDS
         } else {
             0.0
         };
@@ -171,13 +174,16 @@ impl Agents {
 
     fn refresh_limits(&self) {
         let now = now();
-        if !self.page_visible.get() && now - self.limits_read.get() < LIMITS_SECONDS {
+        // Two rounds of the timer can be a second closer together than its interval. A negative
+        // age means that the clock was set back.
+        let age = now - self.limits_read.get();
+        if !self.page_visible.get() && (0.0..LIMITS_SECONDS - 2.0).contains(&age) {
             return;
         }
         self.limits_read.set(now);
         let logged = self.scanner.borrow().codex_limits();
         let accounts = self.limits.borrow_mut().read(logged, now);
-        let news = self.watch.borrow_mut().news(&accounts);
+        let news = self.watch.borrow_mut().news(&accounts, now);
         *self.accounts.borrow_mut() = accounts;
         if let (true, Some(news)) = (settings::get(Flag::LimitActivity), news) {
             app().activities.alert(limit_activity(news), 5.0);

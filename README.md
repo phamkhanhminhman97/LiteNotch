@@ -4,7 +4,7 @@
 
 <h1 align="center">LiteNotch</h1>
 
-LiteNotch biến phần notch của MacBook thành chỗ xem lịch sử clipboard, giữ file tạm, theo dõi phiên AI, hẹn giờ tập trung và điều khiển nhạc. App viết bằng Rust, nặng 1,6 MB và gần như không dùng CPU khi để yên.
+LiteNotch biến phần notch của MacBook thành chỗ xem lịch sử clipboard, giữ file tạm, theo dõi phiên AI, hẹn giờ tập trung và điều khiển nhạc. App viết bằng Rust, nặng 1,7 MB và gần như không dùng CPU khi để yên.
 
 ![Trang clipboard](docs/panel.png)
 
@@ -20,7 +20,7 @@ Script build app, chép vào thư mục Applications rồi mở lên. Lần buil
 
 Máy cần có macOS 15.4 trở lên, Command Line Tools (`xcode-select --install`) và Rust (`brew install rust`). Thiếu công cụ nào thì script dừng và in lệnh cài. App mới được chạy thử trên MacBook Pro M1 Pro với macOS 27.3.
 
-**Bật dán khi bấm.** Bấm biểu tượng LiteNotch trên thanh menu, chọn **Paste on Click**, rồi bật LiteNotch trong System Settings › Privacy & Security › Accessibility. Nếu bỏ qua bước này, bấm vào thẻ chỉ chép nội dung và bạn tự nhấn ⌘V.
+**Bật dán khi bấm.** Bấm biểu tượng LiteNotch trên thanh menu, chọn **Paste on Click**, rồi bật LiteNotch trong System Settings › Privacy & Security › Accessibility. Nếu bỏ qua bước này, chọn một thẻ chỉ chép nội dung và bạn tự nhấn ⌘V.
 
 **Cập nhật.** Chạy lệnh sau trong thư mục LiteNotch.
 
@@ -30,7 +30,7 @@ git pull && sh scripts/install.sh
 
 Sau khi cập nhật, macOS có thể đòi cấp lại quyền Accessibility. Khi đó hãy xoá LiteNotch khỏi danh sách và thêm lại.
 
-**Gỡ.** Tắt **Launch at Login** nếu đã bật, chọn **Quit LiteNotch** trong menu, rồi kéo LiteNotch từ Applications vào Thùng rác. Muốn xoá cả dữ liệu thì xoá thêm thư mục `~/Library/Application Support/LiteNotch`.
+**Gỡ.** Tắt **Launch at Login** nếu đã bật, chọn **Quit LiteNotch** trong menu, rồi kéo LiteNotch từ Applications vào Thùng rác. Muốn xoá cả dữ liệu thì xoá thêm thư mục `~/Library/Application Support/LiteNotch`. File build nằm ở `~/Library/Caches/lite-notch`, khoảng 0,5 GB, xoá lúc nào cũng được.
 
 ## Cách dùng
 
@@ -46,7 +46,7 @@ Sau khi cập nhật, macOS có thể đòi cấp lại quyền Accessibility. K
 | Gửi file qua AirDrop | Bấm chọn thẻ trong khay file rồi bấm **AirDrop** |
 | Ghim, xoá, mở, chép đường dẫn | Chuột phải vào thẻ |
 | Cài đặt | Nút ba chấm trên panel, hoặc biểu tượng trên thanh menu |
-| Đóng panel | Đưa chuột ra ngoài hoặc nhấn Esc |
+| Đóng panel | Đưa chuột ra ngoài nếu đã mở bằng chuột. Nhấn Esc nếu đã mở bằng ⌘⇧V hoặc đang gõ trong panel |
 
 Nếu không thấy biểu tượng trên thanh menu, có thể thanh menu đã hết chỗ. Trên macOS 27 biểu tượng khi đó nằm trong nút «. Nút ba chấm trên panel mở cùng một menu.
 
@@ -54,7 +54,7 @@ Nếu không thấy biểu tượng trên thanh menu, có thể thanh menu đã 
 
 **Clipboard** lưu text, link, màu, ảnh và file, giữ cả định dạng. Mặc định app giữ 500 mục trong 30 ngày, mục đã ghim thì giữ mãi.
 
-**Khay file** giữ tới 60 file hoặc thư mục và vẫn tìm ra file sau khi bạn đổi tên hay chuyển chỗ. Khay nhận cả ảnh kéo từ app không có sẵn file trên đĩa. Bấm nhầm **Clear** thì có **Undo**.
+**Khay file** giữ tới 60 file hoặc thư mục và vẫn tìm ra file sau khi bạn đổi tên hay chuyển chỗ, trừ file trên ổ ExFAT và FAT32. Khay nhận cả ảnh kéo từ app không có sẵn file trên đĩa. Bấm nhầm **Clear** thì có **Undo**.
 
 ![Khay file](docs/shelf.png)
 

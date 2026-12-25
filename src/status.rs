@@ -7,8 +7,9 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSCompositingOperation, NSGraphicsContext,
-    NSImage, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationOptions,
+    NSCompositingOperation, NSGraphicsContext, NSImage, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength, NSWorkspace,
 };
 use objc2_foundation::{NSBundle, NSRect, NSSize};
 
@@ -143,6 +144,7 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
         ("Agent Sessions", Flag::AgentActivity),
         ("AI Plan Limits", Flag::LimitActivity),
         ("Now Playing", Flag::MusicActivity),
+        ("Focus Timer", Flag::FocusActivity),
     ] {
         activities.toggle(title, settings::get(flag), move || flip(flag));
     }
@@ -168,12 +170,18 @@ fn clear_history(mtm: MainThreadMarker) {
     ));
     alert.addButtonWithTitle(&ns("Clear"));
     alert.addButtonWithTitle(&ns("Cancel"));
+    let before = NSWorkspace::sharedWorkspace().frontmostApplication();
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
-    if alert.runModal() == NSAlertFirstButtonReturn {
+    let answer = alert.runModal();
+    // This app is otherwise never in front, so the keyboard goes back to where it was.
+    if let Some(before) = before {
+        before.activateWithOptions(NSApplicationActivationOptions::empty());
+    }
+    if answer == NSAlertFirstButtonReturn {
         let store = &app().store;
         store.clear_unpinned();
-        store.sweep_files();
+        store.sweep_files(crate::app::now());
         app().cache.drop_thumbs();
         app().settings_changed();
     }

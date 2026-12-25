@@ -49,8 +49,11 @@ Mọi phần còn lại chạy không cần quyền, gồm phím tắt ⌘⇧V, 
 | `history.maxItems` | Số mục clipboard tối đa | 500 |
 | `history.retentionDays` | Số ngày giữ mục clipboard | 30 |
 | `focus.minutes` | Độ dài một phiên tập trung, từ 5 tới 120 | 25 |
+| `developer` | Cho phép ba lệnh `ctl` ghi file và gửi phím, xem mục sau | tắt |
 
-Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số ở đầu `src/focus.rs`.
+Số mục nằm trong khoảng 20 tới 5000, số ngày trong khoảng 1 tới 3650. Đặt 0 thì app dùng mức cao nhất của khoảng đó.
+
+Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số ở đầu `src/focus.rs`. Bấm dừng giữa lúc nghỉ dài, hoặc để hẹn giờ đứng yên quá 4 giờ, thì lần chạy sau bắt đầu vòng mới.
 
 ## Lệnh điều khiển
 
@@ -72,20 +75,26 @@ Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số �
 | `demo copy\|caps\|battery\|low\|done\|waiting\|music` | Hiện thử một chỉ báo trong 4 giây |
 | `quit` | Thoát app |
 
+App nào trên máy cũng gửi được các lệnh này. Vì vậy `activate`, `status` và `snapshot` chỉ chạy ở bản thử mở với `LITENOTCH_DIR`, hoặc sau khi chạy `defaults write local.minhman.litenotch developer -bool true`.
+
 ## Dữ liệu
 
 Mọi thứ nằm ở `~/Library/Application Support/LiteNotch/`. Dữ liệu không mã hoá và không rời khỏi máy. App không gọi mạng. Đặt biến môi trường `LITENOTCH_DIR` để chạy thử trên một thư mục riêng.
 
 | Chỗ | Chứa gì |
 |---|---|
-| `history.sqlite` | Bảng `items` cho clipboard, `shelf` cho khay file, `tasks` cho to do. File hỏng được đổi tên thành `damaged-<giờ>-history.sqlite` và app bắt đầu file mới |
+| `history.sqlite` | Bảng `items` cho clipboard, `shelf` cho khay file, `tasks` cho to do. Khi xoá một mục, nội dung của nó cũng được ghi đè trong file |
 | `images/`, `thumbs/` | Ảnh gốc và ảnh thu nhỏ của clipboard |
 | `shelf/` | Bản sao của những file chỉ khay mới có, tức ảnh kéo thẳng từ app khác và file tạm mà macOS sắp xoá. Gỡ khỏi khay thì bản sao vào Thùng rác |
+| `dragged/` | Bản sao của ảnh được kéo từ trang clipboard sang app khác. Sau 7 ngày app xoá những bản không ai sửa, bản đã sửa thì giữ lại |
+| `damaged-<giờ>-…` | File SQLite hỏng cùng các thư mục ảnh và khay đi kèm, được để riêng khi app phải bắt đầu file mới |
 | `lock` | Khoá để hai bản app không ghi chung một lịch sử |
 
-Khay nhớ đường dẫn kèm một bookmark của macOS, nhờ đó tìm lại được file đã đổi tên hoặc chuyển chỗ. Khi app sập, lý do được ghi vào `~/Library/Logs/LiteNotch.log`.
+Khay nhớ đường dẫn kèm một bookmark của macOS, nhờ đó tìm lại được file đã đổi tên hoặc chuyển chỗ. Trên ổ ExFAT và FAT32 bookmark không theo dấu được.
 
-Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/codex-quota-cache.json` và `~/.opencodex/provider-account-quota-cache.json`. Không có OpenCodex thì app lấy trường `rate_limits` mà Codex ghi trong file phiên. App chỉ nhận bản định dạng 1 và ẩn cột hạn mức khi không đọc được. Nó không mở file đăng nhập nào.
+Khi không ghi được một lần chép, như lúc đĩa đầy, notch hiện "Not saved". Khi app không khởi động được hoặc mã Rust của nó sập, lý do được ghi vào `~/Library/Logs/LiteNotch.log`. Các kiểu sập khác, như ngoại lệ của AppKit, chỉ có trong báo cáo của macOS ở `~/Library/Logs/DiagnosticReports`.
+
+Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/codex-quota-cache.json` và `~/.opencodex/provider-account-quota-cache.json`. Không có OpenCodex, hoặc file đệm của nó cũ hơn số của Codex trên một giờ, thì app lấy trường `rate_limits` mà Codex ghi trong file phiên. App chỉ nhận bản định dạng 1 và ẩn cột hạn mức khi không đọc được. Nó không mở file đăng nhập nào.
 
 ## Cấu trúc mã
 
@@ -112,12 +121,18 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 ## Hành vi của macOS đã đo và quyết định thiết kế
 
 - Từ macOS 15.4, MediaRemote chỉ trả thông tin bài hát cho tiến trình của Apple. Gọi thẳng từ app nhận về rỗng. `now-playing-helper` là một thư viện nhỏ được nạp vào `/usr/bin/perl` mỗi lần cần hỏi (khoảng 30 ms) rồi thoát. Lệnh phát, dừng, tới, lùi thì gọi thẳng từ app được.
-- Codex giữ file phiên luôn mở trong lúc ghi, và FSEvents chỉ báo khi file được đóng. Vì vậy app đọc lại file phiên theo chu kỳ, 2 giây khi trang phiên AI đang mở, 4 giây khi chỉ có chỉ báo trên notch, 15 giây khi bật Low Power Mode, và không đọc khi chỉ báo AI bị tắt.
+- Codex giữ file phiên luôn mở trong lúc ghi, và FSEvents chỉ báo khi file được đóng. Vì vậy app đọc lại file phiên theo chu kỳ, 2 giây khi trang phiên AI đang mở, 4 giây khi chỉ có chỉ báo trên notch, 15 giây khi bật Low Power Mode, 60 giây khi chỉ còn bật báo hạn mức, và không đọc khi cả hai bị tắt.
 - NSPasteboard không có thông báo thay đổi, nên app đọc bộ đếm thay đổi mỗi 0,5 giây. Khi tạm dừng ghi thì bộ hẹn giờ này dừng hẳn.
 - Giữ một file kéo yên trên cửa sổ khoảng 0,75 giây thì macOS cho cửa sổ đó nhận phím. Panel từ chối nhận phím trong lúc có file kéo qua, để bàn phím vẫn thuộc về app đang dùng.
 - Con trỏ đẩy chạm mép trên cùng của màn hình bị tính là ngoài cửa sổ. Cửa sổ notch vì thế cao hơn mép màn hình 1 điểm.
+- AppKit hỏi `needsPanelToBecomeKey` khi có cú bấm chuột, và mặc định trả lời theo `acceptsFirstResponder`. Các view tự vẽ trả lời không, nên chỉ ô chữ mới lấy bàn phím.
+- Khi một panel đang giữ bàn phím rời màn hình, AppKit trao bàn phím cho cửa sổ từng giữ nó trước đó. Notch đang đóng vì thế từ chối nhận.
+- Panel không viền chỉ nhả bàn phím khi rời màn hình. Panel đang giữ bàn phím vì thế đóng ngay, bỏ qua hoạt ảnh, để phím kế tiếp tới đúng app.
+- `NSApplicationDidChangeScreenParametersNotification` cũng tới khi chỉ có dải sáng HDR của màn hình đổi. App so khung và vị trí cửa sổ, và chỉ dựng lại notch khi chúng lệch.
 - macOS chỉ báo con trỏ rời đi nếu trước đó đã báo nó đi vào, và trong lúc kéo file thì không báo đi vào. Sau khi thả file, panel tự hỏi vị trí con trỏ mỗi giây tới khi có sự kiện chuột bình thường.
 - `NSFilePromiseReceiver.fileNames` trả về nil trước khi nhận file, và gọi nó lúc đó làm app sập. Khay không hỏi tên trước.
+- Đa số app lưu bằng cách đặt một file mới vào chỗ file cũ. Bookmark khi đó vẫn chỉ file cũ, và macOS báo nó lỗi thời. Khay tạo lại bookmark mỗi khi thấy vậy.
+- OpenCodex xoá cửa sổ 5 giờ khỏi file đệm đúng lúc cửa sổ đó hết hạn. App tự nhớ giờ đặt lại để báo tài khoản dùng lại được.
 - Phím ⌘A, ⌘C, ⌘V trong ô chữ đi qua menu chính, và menu chính không xử lý chúng khi app khác đang ở trước. Panel tự chuyển các phím này cho ô chữ.
 - Làm ảnh thu nhỏ cho một ảnh chụp toàn màn hình (4112 × 2658) mất 82 ms trên luồng chính, ảnh TIFF cùng cỡ mất khoảng 0,2 giây. Việc này chỉ xảy ra một lần lúc chép nên được để nguyên.
 
@@ -128,7 +143,7 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | Đã lấy ý và viết lại | Khác gì ở LiteNotch |
 |---|---|
 | Khay file | Thêm AirDrop, ảnh Quick Look, nhận file từ app chưa có sẵn file trên đĩa, chọn nhiều file, theo dấu file đổi tên |
-| Hẹn giờ tập trung | Tính theo giờ thực nên vẫn đúng sau khi máy ngủ, chạy tiếp sau khi mở lại app, chỉ thức mỗi phút một lần khi notch đóng |
+| Hẹn giờ tập trung | Tính theo giờ thực nên vẫn đúng sau khi máy ngủ, chạy tiếp sau khi mở lại app, chỉ thức mỗi phút một lần khi notch đóng, riêng phút cuối thì mỗi giây |
 | To do | Chung trang với hẹn giờ, dùng ô chữ của macOS nên gõ được tiếng Việt |
 | Hạn mức AI | Đọc số có sẵn trên máy, không cần token và không gọi mạng |
 | Ẩn khi có app toàn màn hình | Xét riêng từng màn hình, bất kể app nào đang ở trước |
@@ -160,7 +175,7 @@ Bốn ảnh trang trong `docs/` chụp bằng `ctl snapshot` trên dữ liệu m
 ## Kiểm tra trước khi báo xong
 
 ```sh
-cargo test --workspace                      # 68 test
+cargo test --workspace                      # 88 test
 cargo clippy --workspace --all-targets      # không còn cảnh báo
 cargo fmt --all --check
 sh scripts/bundle.sh
@@ -170,7 +185,7 @@ Thư mục build nằm ngoài workspace, ở `~/Library/Caches/lite-notch/target
 
 ## Đã kiểm và chưa kiểm
 
-Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, cùng ngày 25/12/2026.
+Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng cuối trên bản 0.2.1, cùng ngày 25/12/2026.
 
 | Phần | Cách kiểm | Kết quả |
 |---|---|---|
@@ -194,11 +209,16 @@ Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file t
 | Hạn mức AI | So với hai file đệm thật của OpenCodex, 4 tài khoản | Đúng số |
 | Hai màn hình, ẩn khi toàn màn hình | Một màn hình ảo 1920 × 1080 và một cửa sổ toàn màn hình trên đó | Notch vẽ thêm biến mất rồi quay lại, trang đang mở ở màn hình chính vẫn cập nhật |
 | Nghỉ khi vắng người | `ctl rest` | Ngừng quét, chạy lại khi panel mở |
+| Bàn phím | Chạy mã của app trong một khung không hiện cửa sổ, theo 9 kịch bản mà bản 0.2.0 làm sai. Bấm tab và bấm ô tìm thử thêm trên cửa sổ thật | Bấm tab không lấy bàn phím, bấm ô tìm thì có. Esc và Return trả nó lại ngay. Notch đang đóng ở màn hình kia không nhận. Panel còn nguyên khi chỉ độ sáng đổi |
+| Giữ ảnh khi SQLite hỏng, bản sao ảnh kéo ra, xoá hẳn nội dung, luật báo hạn mức, vòng hẹn giờ, theo dấu file đã lưu lại | Test tự động | Đúng |
+| Mức nghỉ so với bản 0.2.0 | Hai bản chạy cùng lúc trong khung không hiện cửa sổ, đo 60 giây | Đều 2,0 lần thức mỗi giây, CPU 0,048% và 0,050% |
 
 Chưa kiểm được.
 
 - Dán vào một app thật. Bản đóng gói chưa có quyền Accessibility.
 - Khoá máy, tắt màn hình, chuyển người dùng và bật Low Power Mode thật. Phần nghỉ mới được thử bằng `ctl rest`, còn việc macOS gửi thông báo thì chưa thấy tận mắt.
+- Trả bàn phím khi nhấn Esc, và giữa hai màn hình, trên cửa sổ thật. Khung thử chỉ mô phỏng cách AppKit chọn cửa sổ nhận phím.
+- Hai app chia đôi một màn hình ngoài ở chế độ toàn màn hình, và cửa sổ phóng to khi thanh menu tự ẩn. Theo mã hiện tại, notch có thể vẫn hiện ở trường hợp đầu và ẩn nhầm ở trường hợp sau.
 - Kéo ảnh từ Safari, Photos, Mail và ảnh chụp màn hình nổi ở góc. Mới thử bằng một app mẫu phát ra cùng kiểu dữ liệu.
 - Gửi AirDrop tới một máy khác.
 - Báo hạn mức chạm 80%, dùng hết và được đặt lại. Luật báo có test tự động, chưa gặp lần nào ngoài đời.
