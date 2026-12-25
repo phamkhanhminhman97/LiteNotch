@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "lite-notch"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "A small notch utility for macOS: clipboard history and glanceable activities"
 publish = false
@@ -20,6 +20,7 @@ objc2-core-graphics = "0.3"
 objc2-quartz-core = "0.3"
 block2 = "0.6"
 dispatch2 = "0.3"
+libc = "0.2"
 rusqlite = "0.44"
 
 [profile.release]

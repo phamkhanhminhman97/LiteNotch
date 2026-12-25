@@ -1,6 +1,7 @@
 mod activity;
 mod agents;
 mod app;
+mod brightness;
 mod classify;
 mod clip_page;
 mod clipboard;
@@ -16,8 +17,11 @@ mod power;
 mod presence;
 mod settings;
 mod shelf;
+mod sound;
+mod stats;
 mod status;
 mod store;
+mod system;
 
 use std::io::Write;
 

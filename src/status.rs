@@ -139,6 +139,9 @@ pub fn build_menu(mtm: MainThreadMarker) -> Menu {
     let mut activities = Menu::new(mtm);
     for (title, flag) in [
         ("Caps Lock", Flag::CapsLock),
+        ("Volume", Flag::VolumeActivity),
+        ("Headphones and Sound Output", Flag::OutputActivity),
+        ("Brightness", Flag::BrightnessActivity),
         ("Battery and Charging", Flag::Battery),
         ("Copy Confirmation", Flag::CopyFeedback),
         ("Agent Sessions", Flag::AgentActivity),

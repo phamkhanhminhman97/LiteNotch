@@ -39,6 +39,8 @@ pub struct Activity {
     pub tint: Rgba,
     /// Short text drawn right of the notch. May be empty.
     pub label: String,
+    /// Draws a bar filled to this share, from 0 to 1, in front of the label.
+    pub level: Option<f64>,
 }
 
 impl Activity {
@@ -47,6 +49,15 @@ impl Activity {
             icon,
             tint,
             label: label.into(),
+            level: None,
+        }
+    }
+
+    /// Something that goes from none to full, such as the volume.
+    pub fn gauge(icon: &'static str, label: impl Into<String>, level: f64) -> Activity {
+        Activity {
+            level: Some(level),
+            ..Activity::new(icon, Rgba::WHITE, label)
         }
     }
 }

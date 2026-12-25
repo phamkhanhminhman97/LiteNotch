@@ -41,7 +41,7 @@ sh scripts/bundle.sh
 
 ## Ghi chú kỹ thuật
 
-- Mã gọi AppKit qua `objc2` 0.6. Ba lớp Objective-C của app nằm ở `src/objc.rs`. Mọi thứ chạy trên luồng chính, trừ lần hỏi bài hát, lần đọc pasteboard để xin quyền, lần tìm file của khay và hai callback của AppKit (Quick Look, nhận file lời hứa). `app()` chỉ dùng được trên luồng chính, nên callback phải quay về bằng `DispatchQueue::main()` trước.
+- Mã gọi AppKit qua `objc2` 0.6. Ba lớp Objective-C của app nằm ở `src/objc.rs`. Mọi thứ chạy trên luồng chính, trừ lần hỏi bài hát, lần đọc pasteboard để xin quyền, lần tìm file của khay, lần đọc thông số máy, callback báo độ sáng của DisplayServices và hai callback của AppKit (Quick Look, nhận file lời hứa). `app()` chỉ dùng được trên luồng chính, nên callback phải quay về bằng `DispatchQueue::main()` trước.
 - Hàm do `objc2` sinh ra panic khi AppKit trả nil ở chỗ tiêu đề ghi là không nil, và bản phát hành sập luôn vì `panic = "abort"`. Lý do nằm ở `~/Library/Logs/LiteNotch.log`.
 - Trạng thái dùng `Cell` và `RefCell`. Menu và hộp thoại chạy vòng lặp sự kiện lồng nhau, nên không giữ một `borrow` qua lời gọi mở menu.
 - `cargo build --examples` không build lại `now-playing-helper`. Dùng `cargo build --workspace` sau khi sửa crate đó.

@@ -4,7 +4,7 @@
 
 <h1 align="center">LiteNotch</h1>
 
-LiteNotch biến phần notch của MacBook thành chỗ xem lịch sử clipboard, giữ file tạm, theo dõi phiên AI, hẹn giờ tập trung và điều khiển nhạc. App viết bằng Rust, nặng 1,7 MB và gần như không dùng CPU khi để yên.
+LiteNotch biến phần notch của MacBook thành chỗ xem lịch sử clipboard, giữ file tạm, theo dõi phiên AI, hẹn giờ tập trung, điều khiển nhạc và xem thông số máy. App viết bằng Rust, nặng 1,7 MB và gần như không dùng CPU khi để yên.
 
 ![Trang clipboard](docs/panel.png)
 
@@ -37,7 +37,7 @@ Sau khi cập nhật, macOS có thể đòi cấp lại quyền Accessibility. K
 | Việc | Cách làm |
 |---|---|
 | Mở panel | Dừng chuột trên notch, bấm vào notch, hoặc nhấn ⌘⇧V |
-| Đổi trang | Năm nút ở góc trái panel cho clipboard, khay file, phiên AI, nhạc và hẹn giờ |
+| Đổi trang | Sáu nút ở góc trái panel cho clipboard, khay file, phiên AI, nhạc, hẹn giờ và thông số máy |
 | Dán một mục | Bấm vào thẻ, hoặc chọn bằng phím mũi tên rồi nhấn Return |
 | Tìm | Nhấn ⌘⇧V rồi gõ, có dấu hay không dấu đều được |
 | Lọc | Bấm hàng nút phía trên, hoặc gõ `@link`, `@image`, `@chrome` |
@@ -68,7 +68,11 @@ Nếu không thấy biểu tượng trên thanh menu, có thể thanh menu đã 
 
 **Nhạc** hiện bài đang phát, ảnh bìa, tiến độ và các nút điều khiển.
 
-**Chỉ báo trên notch** cho Caps Lock, sạc và pin, vừa chép, phiên AI, hạn mức, hẹn giờ và bài hát mới. Tắt từng loại trong menu **Live Activities**.
+**Thông số máy** gồm CPU, GPU, bộ nhớ, ổ đĩa, tốc độ mạng và năm app đang dùng nhiều nhất. Bấm **CPU** hoặc **Memory** ở đầu danh sách để đổi cách xếp. LiteNotch chỉ đọc các số này khi trang đang mở, và dừng khi bạn đóng trang.
+
+![Thông số máy](docs/system.png)
+
+**Chỉ báo trên notch** cho âm lượng, độ sáng, tai nghe vừa nối hoặc ngắt, loa vừa đổi, Caps Lock, sạc và pin, vừa chép, phiên AI, hạn mức, hẹn giờ và bài hát mới. Tắt từng loại trong menu **Live Activities**. Thanh âm lượng và độ sáng của macOS vẫn hiện như cũ.
 
 **Nhiều màn hình** đều có notch, kể cả màn hình không có notch thật. Notch vẽ thêm này tự ẩn khi có app toàn màn hình.
 
@@ -82,11 +86,11 @@ Khay file chỉ nhớ đường dẫn, file gốc vẫn ở chỗ cũ. Riêng �
 
 Đo trong 60 giây lúc notch đóng, trên cùng một máy và trong cùng một ngày.
 
-| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.2.0 |
+| | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.3.0 |
 |---|---|---|---|
-| CPU | 3,71% một lõi | 0,53% một lõi | 0,12% một lõi |
-| Bộ nhớ | 93,2 MB | 103,9 MB | 14,1 MB, khoảng 26 MB sau khi mở hết các trang |
+| CPU | 3,71% một lõi | 0,53% một lõi | 0,10% một lõi |
+| Bộ nhớ | 93,2 MB | 103,9 MB | 17,1 MB khi vừa mở app, bản 0.2.1 lên 38 MB sau khoảng nửa giờ dùng |
 
-Đây là kết quả của một lượt đo cho mỗi app, và ba app không được đo cùng lúc với cùng khối lượng việc. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
+Đây là kết quả của một lượt đo cho mỗi app, và ba app không được đo cùng lúc với cùng khối lượng việc. Trang thông số máy tốn khoảng 1,3% một lõi trong lúc đang mở. Khi khoá máy hoặc tắt màn hình, LiteNotch dừng mọi bộ hẹn giờ lặp lại.
 
 Cách đo, cấu trúc mã, lệnh điều khiển và danh sách phần chưa kiểm nằm ở [docs/ky-thuat.md](docs/ky-thuat.md). LiteNotch học nhiều ý từ [Oyenza Studio](https://github.com/lucacadalora/oyenza-studio), xem [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

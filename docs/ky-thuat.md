@@ -14,6 +14,16 @@ Cách cài và cách dùng nằm ở [README](../README.md).
 | Nghỉ, như khi khoá máy (`ctl rest`) | 0,002% | 0,1 | 14,2 MB | 15 giây |
 | Trang phiên AI đang mở | 0,569% | 2,4 | 31,0 MB | 12 giây |
 
+| Trạng thái của LiteNotch 0.3.0 | CPU, phần trăm một lõi | Số lần đánh thức mỗi giây | Bộ nhớ | Thời gian đo |
+|---|---|---|---|---|
+| Bản đã cài, notch đóng, vừa khởi động | 0,095% | 2,0 | 17,1 MB | 60 giây |
+| Notch đóng, chưa mở trang thông số máy | 0,108% | 2,0 | 17,1 MB | 60 giây |
+| Notch đóng, đã mở trang thông số máy rồi đóng | 0,108% | 1,9 | 20,3 MB | 60 giây |
+| Bản 0.2.1 đã chạy khoảng nửa giờ, để so | 0,110% | 2,0 | 38,1 MB | 60 giây |
+| Trang thông số máy đang mở | 1,3% | 5,7 | 26 MB | một lượt ngắn |
+
+Ba dòng giữa được đo cùng lúc.
+
 | So với app khác, notch đóng, 60 giây | OneNotch 2.2.1 | Oyenza Studio 0.2.33 | LiteNotch 0.1.0 | LiteNotch 0.2.0 |
 |---|---|---|---|---|
 | CPU | 3,71% | 0,525% | 0,125% | 0,117% |
@@ -38,7 +48,7 @@ cargo run --release --example usage -- 60 $(pgrep -f 'LiteNotch.app/Contents/Mac
 | Accessibility | Gửi phím ⌘V sau khi bấm thẻ | Chưa cấp. Chọn Paste on Click trong menu để macOS hỏi, rồi bật LiteNotch ở System Settings › Privacy & Security › Accessibility. App ký ad-hoc nên sau mỗi lần build lại macOS có thể đòi cấp lại. |
 | Paste from Other Apps | Đọc clipboard của app khác | macOS trả về mức "always allow" cho app, không cần làm gì. Nếu mức này bị đổi sang Ask hay Deny, app ngừng đọc và trang clipboard hiện hướng dẫn. |
 
-Mọi phần còn lại chạy không cần quyền, gồm phím tắt ⌘⇧V, chỉ báo Caps Lock, kéo thả file, AirDrop và nhận biết app toàn màn hình.
+Mọi phần còn lại chạy không cần quyền, gồm phím tắt ⌘⇧V, chỉ báo Caps Lock, âm lượng, tai nghe và độ sáng, thông số máy, kéo thả file, AirDrop và nhận biết app toàn màn hình.
 
 ## Đổi phím tắt và các giới hạn
 
@@ -62,7 +72,7 @@ Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số �
 | Lệnh | Tác dụng |
 |---|---|
 | `toggle`, `open`, `peek`, `close` | Như phím tắt, mở có lấy bàn phím, mở không lấy bàn phím, đóng |
-| `page clipboard\|shelf\|agents\|media\|focus` | Mở panel ở trang đó |
+| `page clipboard\|shelf\|agents\|media\|focus\|system` | Mở panel ở trang đó |
 | `shelf <đường dẫn>` | Thêm một file vào khay. Dùng đường dẫn tuyệt đối |
 | `task <nội dung>` | Thêm một việc vào to do |
 | `focus toggle\|stop\|skip` | Chạy hoặc tạm dừng hẹn giờ, dừng hẳn, sang pha kế |
@@ -72,7 +82,7 @@ Nghỉ ngắn 5 phút, nghỉ dài 15 phút và vòng 4 phiên là hằng số �
 | `activate` | Làm như phím Return, tức dán hoặc chép thẻ đang chọn |
 | `status <file>` | Ghi hiện trạng ra file. Dùng đường dẫn tuyệt đối |
 | `snapshot <file.png> [trang]` | Vẽ panel ra ảnh PNG mà không hiện lên màn hình |
-| `demo copy\|caps\|battery\|low\|done\|waiting\|music` | Hiện thử một chỉ báo trong 4 giây |
+| `demo copy\|caps\|volume\|brightness\|headphones\|battery\|low\|done\|waiting\|music` | Hiện thử một chỉ báo trong 4 giây |
 | `quit` | Thoát app |
 
 App nào trên máy cũng gửi được các lệnh này. Vì vậy `activate`, `status` và `snapshot` chỉ chạy ở bản thử mở với `LITENOTCH_DIR`, hoặc sau khi chạy `defaults write local.minhman.litenotch developer -bool true`.
@@ -110,6 +120,8 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 | `src/agents.rs` | Quét phiên AI và hạn mức theo chu kỳ, trang phiên AI |
 | `src/media.rs` | Trạng thái nhạc và trang nhạc |
 | `src/presence.rs` | Biết khi máy khoá, màn hình tắt, đổi người dùng, tiết kiệm pin, và app toàn màn hình |
+| `src/system.rs`, `src/stats.rs` | Trang thông số máy và chu kỳ đọc của nó, các hàm đọc số từ macOS |
+| `src/sound.rs`, `src/brightness.rs` | Chỉ báo âm lượng, tai nghe và loa, độ sáng |
 | `src/activity.rs`, `src/power.rs` | Chỉ báo trên notch đóng và thứ tự ưu tiên của chúng, Caps Lock, pin |
 | `src/store.rs` | Lưu trữ SQLite cho clipboard, khay file và to do |
 | `src/classify.rs` | Hàm thuần để nhận dạng link và màu, phân tích câu tìm, tạo chuỗi hiển thị |
@@ -135,6 +147,12 @@ Hạn mức AI đọc từ hai file đệm của OpenCodex là `~/.opencodex/cod
 - OpenCodex xoá cửa sổ 5 giờ khỏi file đệm đúng lúc cửa sổ đó hết hạn. App tự nhớ giờ đặt lại để báo tài khoản dùng lại được.
 - Phím ⌘A, ⌘C, ⌘V trong ô chữ đi qua menu chính, và menu chính không xử lý chúng khi app khác đang ở trước. Panel tự chuyển các phím này cho ô chữ.
 - Làm ảnh thu nhỏ cho một ảnh chụp toàn màn hình (4112 × 2658) mất 82 ms trên luồng chính, ảnh TIFF cùng cỡ mất khoảng 0,2 giây. Việc này chỉ xảy ra một lần lúc chép nên được để nguyên.
+- Core Audio báo mỗi lần âm lượng, danh sách thiết bị hoặc loa đang dùng thay đổi, nên app không phải hỏi lại theo chu kỳ. Khi nối tai nghe, danh sách có thể đổi vài lần liên tiếp, vì vậy app chờ 0,5 giây rồi mới so. Thiết bị Bluetooth không khai báo loại thì được coi là tai nghe, nên một loa Bluetooth như vậy sẽ hiện icon tai nghe.
+- macOS không có hàm công khai để biết độ sáng thay đổi. App nạp framework riêng tư DisplayServices lúc chạy. Nếu một bản macOS sau này bỏ framework đó thì chỉ báo độ sáng im lặng, các phần khác không bị ảnh hưởng.
+- Khi macOS tự chỉnh độ sáng theo ánh sáng phòng, app chỉ báo thay đổi từ 5% trở lên trong 0,3 giây, vì một lần bấm phím đổi 6,25%.
+- Thanh âm lượng và độ sáng của macOS vẫn hiện song song. Apple không có cách công khai để ẩn nó. Các app khác thường chặn phím bằng quyền Accessibility hoặc can thiệp vào tiến trình của hệ thống, hai cách này chưa được thử ở đây.
+- Trang thông số máy đọc lần đầu lúc mở trang, đọc lần hai sau 0,7 giây để có số so sánh, rồi đọc mỗi 2 giây. Việc đọc nằm ở luồng phụ. Lần đầu mất 47 ms, các lần sau 4 tới 15 ms. Đóng trang thì bộ hẹn giờ và mọi số đã đọc đều bị bỏ.
+- App thường chỉ đọc được mức dùng của các tiến trình cùng người dùng. Danh sách trên trang thông số vì vậy tên là "Your apps" và không có tiến trình hệ thống như WindowServer. Số CPU ở vòng tròn thì tính cả máy.
 
 ## Học từ Oyenza Studio
 
@@ -149,12 +167,12 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | Ẩn khi có app toàn màn hình | Xét riêng từng màn hình, bất kể app nào đang ở trước |
 | Nghỉ khi khoá máy hoặc tắt màn hình | Áp dụng cho mọi bộ hẹn giờ lặp lại |
 | Chờ 0,22 giây trước khi mở panel | Đếm lại từ đầu nếu con trỏ còn di chuyển quá 4 điểm |
+| Thông số máy | Chỉ đọc khi trang đang mở, thêm GPU, tốc độ mạng và danh sách app, gộp tiến trình phụ vào app của nó |
+| Chỉ báo âm lượng, tai nghe | Thêm chỉ báo khi đổi loa và khi đổi độ sáng |
 
 | Không lấy | Lý do |
 |---|---|
 | Lời bài hát | Phải gửi tên bài tới lrclib.net, trong khi LiteNotch không gọi mạng |
-| Thông số máy | Chưa làm. Có thể thêm mà không tốn gì lúc nghỉ, nếu chỉ đọc khi trang đang mở |
-| Chỉ báo âm lượng, tai nghe | macOS đã tự hiện |
 | Lịch | Oyenza lấy lịch từ máy chủ riêng. Làm bằng EventKit thì phải xin quyền Calendar, và app ký ad-hoc có thể bị hỏi lại sau mỗi lần build |
 | Sóng nhạc, chủ đề, mèo Oyen | Vẽ liên tục khi notch đóng |
 | Hạn mức qua token | Phải đọc file đăng nhập và gọi mạng |
@@ -170,12 +188,12 @@ Ngày 25/12/2026 toàn bộ repo [oyenza-studio](https://github.com/lucacadalora
 | `scripts/dev/dragtest.swift` | Kéo file vào và ra khỏi notch bằng con trỏ thật để thử khay file |
 | `src/status.rs`, hàm `menu_bar_icon` | Vẽ biểu tượng trên thanh menu |
 
-Bốn ảnh trang trong `docs/` chụp bằng `ctl snapshot` trên dữ liệu mẫu. Chạy app với `LITENOTCH_DIR` và `HOME` trỏ tới thư mục mẫu để ảnh không chứa phiên AI hay hạn mức thật.
+Năm ảnh trang trong `docs/` chụp bằng `ctl snapshot` trên dữ liệu mẫu. Chạy app với `LITENOTCH_DIR` và `HOME` trỏ tới thư mục mẫu để ảnh không chứa phiên AI hay hạn mức thật. Ảnh thông số máy chụp từ một bản sao mã đã thay số liệu và danh sách app bằng số mẫu.
 
 ## Kiểm tra trước khi báo xong
 
 ```sh
-cargo test --workspace                      # 88 test
+cargo test --workspace                      # 97 test
 cargo clippy --workspace --all-targets      # không còn cảnh báo
 cargo fmt --all --check
 sh scripts/bundle.sh
@@ -185,7 +203,7 @@ Thư mục build nằm ngoài workspace, ở `~/Library/Caches/lite-notch/target
 
 ## Đã kiểm và chưa kiểm
 
-Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng cuối trên bản 0.2.1, cùng ngày 25/12/2026.
+Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file trở đi trên bản 0.2.0, ba dòng từ bàn phím trở đi trên bản 0.2.1, ba dòng cuối trên bản 0.3.0, cùng ngày 25/12/2026.
 
 | Phần | Cách kiểm | Kết quả |
 |---|---|---|
@@ -212,9 +230,15 @@ Các dòng đầu được kiểm trên bản 0.1.0, các dòng từ khay file t
 | Bàn phím | Chạy mã của app trong một khung không hiện cửa sổ, theo 9 kịch bản mà bản 0.2.0 làm sai. Bấm tab và bấm ô tìm thử thêm trên cửa sổ thật | Bấm tab không lấy bàn phím, bấm ô tìm thì có. Esc và Return trả nó lại ngay. Notch đang đóng ở màn hình kia không nhận. Panel còn nguyên khi chỉ độ sáng đổi |
 | Giữ ảnh khi SQLite hỏng, bản sao ảnh kéo ra, xoá hẳn nội dung, luật báo hạn mức, vòng hẹn giờ, theo dấu file đã lưu lại | Test tự động | Đúng |
 | Mức nghỉ so với bản 0.2.0 | Hai bản chạy cùng lúc trong khung không hiện cửa sổ, đo 60 giây | Đều 2,0 lần thức mỗi giây, CPU 0,048% và 0,050% |
+| Chỉ báo âm lượng, độ sáng, Caps Lock | Đổi thật trên máy rồi trả về mức cũ, đọc `ctl status` của bản thử | Hiện đúng phần trăm, Caps Lock hiện ON rồi OFF |
+| Trang thông số máy | Test tự động đọc máy thật, và ảnh chụp trang | Có đủ số. Một chương trình thử chiếm trọn một nhân hiện đúng tên và mức dùng |
+| Trang thông số máy dừng khi đóng | Bản đã mở rồi đóng trang và bản chưa mở, đo cùng lúc 60 giây | CPU đều 0,108%, 1,9 và 2,0 lần thức mỗi giây |
 
 Chưa kiểm được.
 
+- Tai nghe và loa thật được nối, ngắt hay đổi. Luật chọn thông báo có test tự động. Lúc làm máy đang phát tiếng nên không đổi loa để thử.
+- Độ sáng khi macOS tự chỉnh theo ánh sáng phòng. Máy này đang tắt tính năng đó. Cũng chưa biết chỉ báo có hiện khi màn hình tự mờ lúc để yên hay không.
+- Độ sáng của màn hình ngoài. Màn hình HDMI đang cắm không cho macOS đổi độ sáng nên app bỏ qua nó.
 - Dán vào một app thật. Bản đóng gói chưa có quyền Accessibility.
 - Khoá máy, tắt màn hình, chuyển người dùng và bật Low Power Mode thật. Phần nghỉ mới được thử bằng `ctl rest`, còn việc macOS gửi thông báo thì chưa thấy tận mắt.
 - Trả bàn phím khi nhấn Esc, và giữa hai màn hình, trên cửa sổ thật. Khung thử chỉ mô phỏng cách AppKit chọn cửa sổ nhận phím.
@@ -233,4 +257,4 @@ Chưa kiểm được.
 
 ## Chưa làm so với OneNotch
 
-Copy Stack, nhiều board, xem trước link, tô màu code, sửa text, đồng bộ iCloud và iPhone, HUD âm lượng và độ sáng, lời bài hát, sóng nhạc, lịch, giữ máy thức, chụp và quay màn hình, chia cửa sổ, dịch, duyệt quyền cho agent ngay trên notch, Clipboard MCP.
+Copy Stack, nhiều board, xem trước link, tô màu code, sửa text, đồng bộ iCloud và iPhone, thay hẳn thanh âm lượng và độ sáng của macOS, lời bài hát, sóng nhạc, lịch, giữ máy thức, chụp và quay màn hình, chia cửa sổ, dịch, duyệt quyền cho agent ngay trên notch, Clipboard MCP.

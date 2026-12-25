@@ -19,6 +19,9 @@ pub enum Flag {
     LimitActivity,
     MusicActivity,
     FocusActivity,
+    VolumeActivity,
+    OutputActivity,
+    BrightnessActivity,
     FocusSound,
     HideInFullScreen,
 }
@@ -37,6 +40,9 @@ impl Flag {
             Flag::LimitActivity => "activity.limits",
             Flag::MusicActivity => "activity.music",
             Flag::FocusActivity => "activity.focus",
+            Flag::VolumeActivity => "activity.volume",
+            Flag::OutputActivity => "activity.output",
+            Flag::BrightnessActivity => "activity.brightness",
             Flag::FocusSound => "focus.sound",
             Flag::HideInFullScreen => "hideInFullScreen",
         }
@@ -46,7 +52,7 @@ impl Flag {
         self != Flag::Paused
     }
 
-    const ALL: [Flag; 13] = [
+    const ALL: [Flag; 16] = [
         Flag::Paused,
         Flag::PasteOnClick,
         Flag::HoverOpen,
@@ -58,6 +64,9 @@ impl Flag {
         Flag::LimitActivity,
         Flag::MusicActivity,
         Flag::FocusActivity,
+        Flag::VolumeActivity,
+        Flag::OutputActivity,
+        Flag::BrightnessActivity,
         Flag::FocusSound,
         Flag::HideInFullScreen,
     ];

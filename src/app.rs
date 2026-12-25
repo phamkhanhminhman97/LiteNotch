@@ -15,6 +15,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSTimer};
 
 use crate::activity::{self, Activities, Activity, GREEN, ORANGE};
 use crate::agents::Agents;
+use crate::brightness::Brightness;
 use crate::clipboard::Monitor;
 use crate::draw::{Rgba, is_on_screen};
 use crate::focus::Focus;
@@ -27,8 +28,10 @@ use crate::power::Power;
 use crate::presence::{self, Presence};
 use crate::settings::{self, Flag};
 use crate::shelf::Shelf;
+use crate::sound::Sound;
 use crate::status::StatusItem;
 use crate::store::Store;
+use crate::system::System;
 
 /// Old items are pruned once per this many captures.
 const PRUNE_EVERY: u32 = 40;
@@ -45,6 +48,9 @@ pub struct App {
     pub power: Power,
     pub focus: Focus,
     pub shelf: Shelf,
+    pub sound: Sound,
+    pub brightness: Brightness,
+    pub system: System,
     pub presence: Presence,
     notches: RefCell<Vec<Rc<Notch>>>,
     captures: Cell<u32>,
@@ -94,6 +100,9 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
         power: Power::default(),
         focus: Focus::load(),
         shelf: Shelf::default(),
+        sound: Sound::default(),
+        brightness: Brightness::default(),
+        system: System::default(),
         presence: Presence::default(),
         notches: RefCell::new(Vec::new()),
         captures: Cell::new(0),
@@ -110,6 +119,8 @@ pub fn init(mtm: MainThreadMarker) -> Result<(), String> {
     app.agents.refresh();
     app.focus.refresh();
     app.power.start();
+    app.sound.start();
+    app.brightness.watch();
     activity::watch_caps_lock();
     media::watch_players(mtm);
     presence::watch(mtm);
@@ -181,6 +192,7 @@ impl App {
         if !fit || notches.len() != screens.len() {
             self.rebuild_notches();
         }
+        self.brightness.watch();
     }
 
     fn notch_list(&self) -> Vec<Rc<Notch>> {
@@ -248,6 +260,7 @@ impl App {
         self.media.set_visible(shown(Page::Media));
         self.agents.set_page_visible(shown(Page::Agents));
         self.focus.set_page_visible(shown(Page::Focus));
+        self.system.set_visible(shown(Page::System));
     }
 
     pub fn agents_changed(&self) {
@@ -271,6 +284,12 @@ impl App {
     pub fn tasks_changed(&self) {
         for notch in self.notch_list() {
             notch.page_changed(Page::Focus);
+        }
+    }
+
+    pub fn system_changed(&self) {
+        for notch in self.notch_list() {
+            notch.page_changed(Page::System);
         }
     }
 
@@ -370,6 +389,7 @@ impl App {
             "media" => Some(Page::Media),
             "shelf" => Some(Page::Shelf),
             "focus" => Some(Page::Focus),
+            "system" => Some(Page::System),
             _ => None,
         };
         match command {
@@ -452,6 +472,9 @@ impl App {
             "demo" => {
                 let sample = match rest {
                     "caps" => Activity::new("capslock.fill", Rgba::WHITE, "ON"),
+                    "volume" => Activity::gauge("speaker.wave.2.fill", "62%", 0.62),
+                    "brightness" => Activity::gauge("sun.max.fill", "75%", 0.75),
+                    "headphones" => Activity::new("headphones", Rgba::WHITE, "AirPods Pro"),
                     "battery" => Activity::new("bolt.fill", GREEN, "82%"),
                     "low" => Activity::new("battery.25percent", activity::RED, "10%"),
                     "done" => Activity::new("checkmark.circle.fill", GREEN, "lite-notch"),

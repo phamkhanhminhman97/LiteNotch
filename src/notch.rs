@@ -35,6 +35,7 @@ use crate::objc::{Canvas, DragInfo, Handler, Panel, Target, after, ns, text_fiel
 use crate::settings::{self, Flag};
 use crate::shelf::{self, ShelfPage};
 use crate::status;
+use crate::system::SystemPage;
 
 /// Width of the concave corner on each side of the shape, where it meets the screen edge.
 pub const EAR: f64 = 8.0;
@@ -47,6 +48,10 @@ const RADIUS_OPEN: f64 = 22.0;
 const WINDOW_LEVEL: isize = 27;
 /// Width a live activity adds left of the closed notch for its icon.
 const ICON_SLOT: f64 = 32.0;
+/// Length of the bar of a gauge, and the width a gauge adds right of the closed notch. The width
+/// has room for "100%", so that the notch keeps its size while the number changes.
+const BAR_W: f64 = 52.0;
+const GAUGE_SLOT: f64 = BAR_W + 58.0;
 const EASE_OUT: [f32; 4] = [0.2, 0.9, 0.25, 1.0];
 const EASE_IN_OUT: [f32; 4] = [0.4, 0.0, 0.2, 1.0];
 const KEY_ESCAPE: u16 = 53;
@@ -64,14 +69,16 @@ pub enum Page {
     Agents,
     Media,
     Focus,
+    System,
 }
 
-const PAGES: [(Page, &str); 5] = [
+const PAGES: [(Page, &str); 6] = [
     (Page::Clipboard, "doc.on.clipboard"),
     (Page::Shelf, "tray"),
     (Page::Agents, "sparkles"),
     (Page::Media, "music.note"),
     (Page::Focus, "timer"),
+    (Page::System, "gauge.with.dots.needle.33percent"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -244,6 +251,7 @@ struct Pages {
     agents: Rc<AgentsPage>,
     media: MediaPage,
     focus: Rc<FocusPage>,
+    system: SystemPage,
 }
 
 pub struct Notch {
@@ -463,12 +471,14 @@ impl Notch {
             agents: AgentsPage::new(mtm, &notch),
             media: MediaPage::new(mtm, &notch),
             focus: FocusPage::new(mtm, &notch),
+            system: SystemPage::new(mtm, &notch),
         };
         notch.open.addSubview(&pages.clip.view);
         notch.open.addSubview(&pages.shelf.view);
         notch.open.addSubview(&pages.agents.view);
         notch.open.addSubview(&pages.media.view);
         notch.open.addSubview(&pages.focus.view);
+        notch.open.addSubview(&pages.system.view);
         let _ = notch.pages.set(pages);
 
         notch.search.setFrame(notch.search_field_frame());
@@ -768,6 +778,7 @@ impl Notch {
     /// The live activity changed, so the closed notch grows or shrinks to fit it.
     pub fn activity_changed(self: &Rc<Self>) {
         let slots = match app().activities.current() {
+            Some(a) if a.level.is_some() => (ICON_SLOT, GAUGE_SLOT),
             Some(a) if a.label.is_empty() => (ICON_SLOT, 0.0),
             Some(a) => (ICON_SLOT, LABEL.width(&a.label) + 18.0),
             None => (0.0, 0.0),
@@ -791,15 +802,25 @@ impl Notch {
             activity.tint,
             rect(notch_left - left + 3.0, 0.0, left - 3.0, h),
         );
-        LABEL.draw(
-            &activity.label,
+        let notch_right = mid + self.geom.notch_w / 2.0;
+        let label = |from: f64| {
             rect(
-                mid + self.geom.notch_w / 2.0 + 6.0,
+                notch_right + from,
                 (h - 15.0) / 2.0,
-                right - 8.0,
+                right - from - 2.0,
                 15.0,
-            ),
-        );
+            )
+        };
+        let Some(level) = activity.level else {
+            LABEL.draw(&activity.label, label(6.0));
+            return;
+        };
+        let bar = |w: f64| rect(notch_right + 8.0, h / 2.0 - 2.0, w, 4.0);
+        fill_rrect(bar(BAR_W), 2.0, Rgba::white(0.22));
+        if level > 0.0 {
+            fill_rrect(bar((BAR_W * level).max(4.0)), 2.0, LABEL.color);
+        }
+        LABEL.draw(&activity.label, label(BAR_W + 16.0));
     }
 
     fn take_focus(&self) {
@@ -963,6 +984,7 @@ impl Notch {
         pages.agents.view.setHidden(page != Page::Agents);
         pages.media.view.setHidden(page != Page::Media);
         pages.focus.view.setHidden(page != Page::Focus);
+        pages.system.view.setHidden(page != Page::System);
         app().sync_visible_pages();
         if !visible {
             return;
@@ -983,6 +1005,7 @@ impl Notch {
                 pages.media.view.setNeedsDisplay(true);
             }
             Page::Focus => pages.focus.reload(),
+            Page::System => pages.system.view.setNeedsDisplay(true),
         }
     }
 
